@@ -3,10 +3,8 @@ import {
   MIN_NORMALIZED_EXTENT,
   type CuboidGeometry,
   type EllipseGeometry,
-  type NormPoint,
   type PointsGeometry,
 } from './types';
-import { distancePx, distanceToSegmentPx } from './distance';
 import { moveVertices, vertexBounds } from './shapes';
 
 /**
@@ -30,26 +28,6 @@ export function movePoints(g: PointsGeometry, dx: number, dy: number): PointsGeo
   return { kind: 'points', points: moveVertices(g.points, dx, dy) };
 }
 
-/** Replace one keypoint by index (no-op when out of range). */
-export function setPoint(g: PointsGeometry, index: number, p: NormPoint): PointsGeometry {
-  if (index < 0 || index >= g.points.length) return g;
-  return {
-    kind: 'points',
-    points: g.points.map((v, i) => (i === index ? { x: p.x, y: p.y } : v)),
-  };
-}
-
-/** Add a keypoint to a POINTS group. */
-export function appendPoint(g: PointsGeometry, p: NormPoint): PointsGeometry {
-  return { kind: 'points', points: [...g.points, { x: p.x, y: p.y }] };
-}
-
-/** Remove a keypoint; never below the single-point minimum. */
-export function removePoint(g: PointsGeometry, index: number): PointsGeometry {
-  if (g.points.length <= 1 || index < 0 || index >= g.points.length) return g;
-  return { kind: 'points', points: g.points.filter((_, i) => i !== index) };
-}
-
 // ---- ellipse ----------------------------------------------------------------
 
 /** Ellipse validity: finite center, positive radii, angle in [0,360). */
@@ -70,13 +48,16 @@ export function isValidEllipse(g: EllipseGeometry): boolean {
 }
 
 /** Axis-aligned bounds of an ellipse (rotation expanded conservatively). */
-export function ellipseBounds(g: EllipseGeometry): NormalizedBox {
+export function ellipseBounds(g: EllipseGeometry, size: ImageSize): NormalizedBox {
   const angle = ((g.angle % 360) + 360) % 360;
   const rad = (angle * Math.PI) / 180;
   const c = Math.abs(Math.cos(rad));
   const s = Math.abs(Math.sin(rad));
-  const halfW = g.rx * c + g.ry * s;
-  const halfH = g.rx * s + g.ry * c;
+  // The rotation happens in pixels, so the radii must be scaled before mixing axes.
+  const rx = g.rx * size.width;
+  const ry = g.ry * size.height;
+  const halfW = Math.hypot(rx * c, ry * s) / size.width;
+  const halfH = Math.hypot(rx * s, ry * c) / size.height;
   return {
     xMin: g.cx - halfW,
     yMin: g.cy - halfH,
@@ -88,28 +69,6 @@ export function ellipseBounds(g: EllipseGeometry): NormalizedBox {
 /** Move an ellipse by a normalized delta. */
 export function moveEllipse(g: EllipseGeometry, dx: number, dy: number): EllipseGeometry {
   return { ...g, cx: g.cx + dx, cy: g.cy + dy };
-}
-
-/** Normalize an angle to [0,360). */
-export function normalizeGeometryAngle(deg: number): number {
-  if (!Number.isFinite(deg)) return 0;
-  const r = deg % 360;
-  return r < 0 ? r + 360 : r;
-}
-
-/** Does a normalized point fall inside an ellipse (rotation accounted for)? */
-export function pointInEllipse(g: EllipseGeometry, p: NormPoint, size: ImageSize): boolean {
-  if (g.rx <= 0 || g.ry <= 0) return false;
-  const rad = (-normalizeGeometryAngle(g.angle) * Math.PI) / 180;
-  const c = Math.cos(rad);
-  const s = Math.sin(rad);
-  const dx = (p.x - g.cx) * size.width;
-  const dy = (p.y - g.cy) * size.height;
-  const localX = dx * c - dy * s;
-  const localY = dx * s + dy * c;
-  const rxPx = g.rx * size.width;
-  const ryPx = g.ry * size.height;
-  return (localX * localX) / (rxPx * rxPx) + (localY * localY) / (ryPx * ryPx) <= 1;
 }
 
 // ---- cuboid (2D-projected) --------------------------------------------------
@@ -147,15 +106,6 @@ export function moveCuboid(g: CuboidGeometry, dx: number, dy: number): CuboidGeo
   return { kind: 'cuboid', points: moveVertices(g.points, dx, dy) };
 }
 
-/** Replace one cuboid corner by index (no-op when out of range). */
-export function setCuboidCorner(g: CuboidGeometry, index: number, p: NormPoint): CuboidGeometry {
-  if (index < 0 || index >= g.points.length) return g;
-  return {
-    kind: 'cuboid',
-    points: g.points.map((v, i) => (i === index ? { x: p.x, y: p.y } : v)),
-  };
-}
-
 /** Build the 8-corner cuboid from a rectangle and a depth fraction of its size. */
 export function cuboidFromBox(
   xMin: number,
@@ -179,37 +129,4 @@ export function cuboidFromBox(
       { x: xMin + dx, y: yMax - dy },
     ],
   };
-}
-
-/** Build a cuboid from the front face's four dragged corners. */
-export function cuboidFromCorners(
-  corners: readonly NormPoint[],
-  depth = 0.28,
-): CuboidGeometry | null {
-  if (corners.length < 4) return null;
-  const b = vertexBounds(corners);
-  return cuboidFromBox(b.xMin, b.yMin, b.xMax, b.yMax, depth);
-}
-
-/** Distance from a point to the nearest cuboid edge, in pixels. */
-export function cuboidEdgeDistancePx(g: CuboidGeometry, p: NormPoint, size: ImageSize): number {
-  let best = Infinity;
-  for (const [a, b] of CUBOID_EDGES) {
-    best = Math.min(best, distanceToSegmentPx(p, g.points[a]!, g.points[b]!, size));
-  }
-  return best;
-}
-
-/** Does a point hit a keypoint group or a cuboid within the pixel tolerance? */
-export function hitTestExtended(
-  g: PointsGeometry | CuboidGeometry,
-  p: NormPoint,
-  size: ImageSize,
-  tolNorm = 0.01,
-): boolean {
-  const tolPx = tolNorm * size.width;
-  if (g.kind === 'points') {
-    return g.points.some((v) => distancePx(v, p, size) <= tolPx);
-  }
-  return cuboidEdgeDistancePx(g, p, size) <= tolPx;
 }

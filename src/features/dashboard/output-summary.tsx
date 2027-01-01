@@ -114,7 +114,7 @@ function OutputTable({ summary, hasAny }: { summary: OutputScanSummary; hasAny: 
         </thead>
         {summary.classes.map((cls) => (
           <tbody key={cls.classKey}>
-            <tr className="bg-elevated/60 border-b border-border">
+            <tr className="border-b border-border bg-elevated/60">
               <td className="px-3 py-2 font-medium text-text">
                 {cls.classLabel}
                 <span className="ml-2 font-mono text-meta text-muted">{cls.classKey}</span>
@@ -136,7 +136,7 @@ function OutputTable({ summary, hasAny }: { summary: OutputScanSummary; hasAny: 
               </td>
             </tr>
             {cls.views.map((v) => (
-              <tr key={v.viewKey} className="border-border/50 border-b last:border-0">
+              <tr key={v.viewKey} className="border-b border-border/50 last:border-0">
                 <td className="py-1.5 pl-8 pr-3 text-text-secondary">{v.viewLabel}</td>
                 <Count value={v.rawImages} />
                 <Count value={v.annotatedImages} tone="text-success" />

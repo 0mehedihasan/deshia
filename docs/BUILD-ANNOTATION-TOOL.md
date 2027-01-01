@@ -54,7 +54,7 @@ multi-user layer (section 11) is off unless explicitly enabled.
 ## 3. Directory layout
 
 ```
-src/core/geometry/      pure math: types, rotated-box, shapes, distance, hit-test,
+src/core/geometry/      pure math: types, rotated-box, shapes, distance,
                         convert, transform, extended-shapes
 src/core/annotation/    engine, bbox, palette, validate, objects, snapping,
                         interpolation, redaction

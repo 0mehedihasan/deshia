@@ -5,40 +5,26 @@ DeshiA's domain layer (`src/core/geometry/` and `src/schemas/`): the extensible
 annotation **geometry engine** (including first-class **rotated bounding boxes**)
 and the recursive, user-defined **schema model**.
 
-> **Implementation status.** The modules described here are implemented as pure,
-> typed, unit-tested domain logic and are the canonical home for geometry and
-> schema math. They do **not** yet replace the running app's box-only canvas,
-> Drizzle tables, or exporters — that wiring is deliberately staged (see
-> "Status" below) so no working behavior regresses. Nothing here is a mockup:
-> every function is real and verified (`tsc`, ESLint, Prettier, and a Node
-> execution proof of the math; the Vitest suite runs on macOS — see Verification).
+> **Implementation status.** These modules are pure, typed, unit-tested domain
+> logic, and the Objects editor, database and exporters use them.
 
-## Status: implemented vs. planned
+## Status
 
 **Implemented and verified (this layer):**
 
 - Canonical geometry types for box, rotated box, polygon, polyline, point.
-- Rotated-box math: corners, AABB bounds, pivot-correct hit-testing, move,
-  rotate, angle normalization, corner resize about rotated local axes, reset,
-  and lossless 4-vertex polygon conversion.
-- Polygon/polyline/point math: area, centroid, point-in-polygon, vertex
-  insert/move/delete, whole-shape move, vertex rotation, length, validation.
-- Unified hit-testing and bounds/center/polygon dispatch across kinds.
+- Rotated-box math: corners, AABB bounds, move and validation. Hit-testing,
+  resizing and rotating happen on the Konva canvas itself.
+- Polygon/polyline/point math: area, bounds, whole-shape move, validation.
+- Point and segment distances, and bounds/polygon dispatch across kinds.
 - Viewport transforms (fit, pan, cursor-anchored zoom) with exact round-trip.
 - Recursive schema: group vs. label nodes, stable ids, per-label geometry types
   and attributes, traversal, attribute validation, zod import validation with
   versioning + duplicate-id detection, and a reference-preserving migration from
   the legacy flat Rickshaw schema.
 
-**Planned (not done in this pass; requires app/DB wiring + on-device checks):**
-
-- Konva canvas tools for drawing/editing rotated boxes, polygons, polylines,
-  points, plus the rotation handle and numeric angle entry.
-- Drizzle columns/repositories to persist the geometry union and attribute
-  values; migration of the existing `bounding_boxes` table.
-- Exporters (VOC/COCO/YOLO) consuming the geometry union, and the native
-  project-format writer/reader.
-- The staged project-creation wizard and the schema-editor UI.
+The canvas tools, persistence, exporters, native project format and schema editor
+that use this layer are implemented too; see `docs/rooyacvat-parity.md`.
 
 ## Coordinate convention (authoritative)
 

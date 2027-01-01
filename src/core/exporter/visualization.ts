@@ -93,7 +93,7 @@ export function layoutVizRects(size: ImageSize, objects: VizObject[]): VizRect[]
  * and ANNOTATED copies carry, with the annotation boxes drawn on top.
  */
 export async function renderVisualization(params: {
-  srcPath: string;
+  srcPath: string | Buffer;
   destPath: string;
   ext: string;
   size: ImageSize;

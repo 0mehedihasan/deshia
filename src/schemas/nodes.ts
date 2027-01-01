@@ -108,18 +108,3 @@ export function createEmptyRecursiveSchema(name = 'Untitled project'): Recursive
     roots: [],
   };
 }
-
-/**
- * A minimal, DOMAIN-NEUTRAL starter template (one group + one generic label).
- * Offered as an OPTIONAL starting point only — it imposes no domain ontology.
- */
-export function generalPurposeTemplate(): RecursiveSchema {
-  return {
-    formatVersion: SCHEMA_FORMAT_VERSION,
-    id: newNodeId('schema'),
-    name: 'General template',
-    description: 'A neutral starting point: one group and one object label. Edit freely.',
-    version: 1,
-    roots: [createGroup('Objects', { children: [createLabel('Object', ['box'])] })],
-  };
-}

@@ -1,10 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   clamp01,
-  clampNormalizedBox,
   computeContainFit,
   isValidNormalizedBox,
-  normalizedArea,
   normalizedBoxFromCorners,
   normalizedToPixel,
   normalizedToVocPixels,
@@ -36,11 +34,6 @@ describe('bbox', () => {
     expect(isValidNormalizedBox({ xMin: 0, yMin: 0, xMax: 1.1, yMax: 0.5 })).toBe(false);
   });
 
-  it('clamps out-of-range boxes back into the unit square', () => {
-    const clamped = clampNormalizedBox({ xMin: -0.2, yMin: 0.1, xMax: 1.2, yMax: 0.9 });
-    expect(clamped).toEqual({ xMin: 0, yMin: 0.1, xMax: 1, yMax: 0.9 });
-  });
-
   it('converts normalized ↔ pixel', () => {
     const size = { width: 800, height: 600 };
     const px = normalizedToPixel({ xMin: 0.1, yMin: 0.2, xMax: 0.5, yMax: 0.8 }, size);
@@ -65,10 +58,6 @@ describe('bbox', () => {
     );
     expect(voc.xmax).toBeGreaterThanOrEqual(voc.xmin);
     expect(voc.ymax).toBeGreaterThanOrEqual(voc.ymin);
-  });
-
-  it('computes normalized area', () => {
-    expect(normalizedArea({ xMin: 0, yMin: 0, xMax: 0.5, yMax: 0.5 })).toBeCloseTo(0.25);
   });
 
   it('throws on non-positive image size in pixelToNormalized', () => {

@@ -117,7 +117,8 @@ export async function inventoryOutput(
   }
   if (!result.exists) return result;
 
-  for (const cls of schema.classes) {
+  const objectsLeaf = { key: 'objects', label: 'Objects', views: [{ key: 'all', label: 'All' }] };
+  for (const cls of [...schema.classes, objectsLeaf]) {
     const classCounts: OutputClassCounts = {
       classKey: cls.key,
       classLabel: cls.label,
@@ -165,17 +166,18 @@ export async function inventoryOutput(
       result.totalBytes += viewBytes;
     }
 
-    result.classes.push(classCounts);
+    if (cls !== objectsLeaf || classCounts.bytes > 0) result.classes.push(classCounts);
   }
 
-  // Dataset-level YOLO class list lives at the ANNOTATED root.
-  const classesTxt = path.join(annotatedRoot(outputDir), 'classes.txt');
-  try {
-    const st = await stat(classesTxt);
-    result.hasClassesTxt = st.isFile();
-    result.totalBytes += st.size;
-  } catch {
-    result.hasClassesTxt = false;
+  // YOLO class lists: one for components at the ANNOTATED root, one for objects.
+  for (const dir of ['', 'objects']) {
+    try {
+      const st = await stat(path.join(annotatedRoot(outputDir), dir, 'classes.txt'));
+      result.hasClassesTxt ||= st.isFile();
+      result.totalBytes += st.size;
+    } catch {
+      // Not exported yet.
+    }
   }
 
   return result;

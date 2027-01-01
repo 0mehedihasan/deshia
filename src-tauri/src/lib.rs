@@ -2,7 +2,7 @@
 //!
 //! The heavy lifting (SQLite via Drizzle, filesystem scanning, Sharp, Pascal VOC
 //! export) lives in the Next.js server running in Node. This Rust shell is thin:
-//! it hosts the webview, wires the `dialog`/`fs` plugins for native folder
+//! it hosts the webview, wires the `dialog` plugin for native folder
 //! selection, and — in a packaged build — extracts and launches the bundled
 //! Next.js standalone server, then points the webview at it. See
 //! `docs/architecture.md`.
@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Mutex;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use tauri::{AppHandle, Manager, RunEvent};
 
@@ -68,12 +68,20 @@ fn show_message(app: &AppHandle, text: &str) {
 }
 
 /// Extract the bundled server archive into a writable runtime dir, skipping work
-/// if this version is already extracted. Running from a writable dir (not the
+/// if this exact archive is already extracted. Running from a writable dir (not the
 /// read-only `.app` Resources) lets Next write its runtime cache.
 fn ensure_runtime(app_tar: &Path, runtime_dir: &Path, version: &str) -> Result<(), String> {
+    // A rebuilt app can keep its version, so the archive's size and date count too.
+    let info = fs::metadata(app_tar).map_err(|e| format!("stat {}: {e}", app_tar.display()))?;
+    let modified = info
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    let stamp = format!("{version} {} {modified}", info.len());
     let marker = runtime_dir.join(".deshia-version");
     if let Ok(existing) = fs::read_to_string(&marker) {
-        if existing.trim() == version {
+        if existing.trim() == stamp {
             return Ok(());
         }
     }
@@ -88,7 +96,7 @@ fn ensure_runtime(app_tar: &Path, runtime_dir: &Path, version: &str) -> Result<(
     archive
         .unpack(runtime_dir)
         .map_err(|e| format!("unpack server archive: {e}"))?;
-    fs::write(&marker, version).map_err(|e| format!("write version marker: {e}"))?;
+    fs::write(&marker, stamp).map_err(|e| format!("write version marker: {e}"))?;
     Ok(())
 }
 
@@ -128,11 +136,12 @@ fn start_backend(app: &AppHandle) -> Result<u16, String> {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(PathBuf::from));
+    let node_name = format!("node{}", std::env::consts::EXE_SUFFIX);
     let mut node_candidates: Vec<PathBuf> = Vec::new();
     if let Some(dir) = &exe_dir {
-        node_candidates.push(dir.join("node"));
+        node_candidates.push(dir.join(&node_name));
     }
-    node_candidates.push(resource_dir.join("node"));
+    node_candidates.push(resource_dir.join(&node_name));
     let node_bin = first_existing(&node_candidates)
         .ok_or_else(|| "bundled node runtime not found next to the app binary".to_string())?;
     log_line(&log_path, &format!("node = {}", node_bin.display()));
@@ -160,14 +169,13 @@ fn start_backend(app: &AppHandle) -> Result<u16, String> {
     Ok(port)
 }
 
-/// Tauri entry point. Registers the dialog/fs plugins, and in release builds
+/// Tauri entry point. Registers the dialog plugin, and in release builds
 /// extracts + launches the bundled Next server, then navigates the splash
 /// webview to it. The sidecar process is terminated on app exit.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_fs::init())
         .manage(Sidecar(Mutex::new(None)))
         .setup(|app| {
             // Dev builds (`tauri dev`) load `devUrl` (pnpm dev on :3000) and

@@ -1,12 +1,6 @@
 import { and, asc, desc, eq, gt, lt, lte, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
-import {
-  images,
-  sourceImageDuplicates,
-  workspaces,
-  type ImageRow,
-  type NewImageRow,
-} from '@/db/schema';
+import { images, sourceImageDuplicates, type ImageRow, type NewImageRow } from '@/db/schema';
 import type { ImageStatus } from '@/types/domain';
 import { newId } from './ids';
 
@@ -83,16 +77,6 @@ export function upsertSourceImageDuplicates(inputs: SourceImageDuplicateInput[])
   });
 }
 
-/** Next monotonic dataset index for a workspace (max+1), never a file count. */
-export function nextDatasetIndex(workspaceId: string): number {
-  const row = db
-    .select({ max: sql<number | null>`max(${images.datasetIndex})` })
-    .from(images)
-    .where(eq(images.workspaceId, workspaceId))
-    .get();
-  return (row?.max ?? -1) + 1;
-}
-
 /**
  * Bulk-insert scanned images in a single transaction, assigning stable
  * datasetIndex values. Returns the inserted rows in insertion order.
@@ -157,6 +141,8 @@ export function getImagesNeedingMetadata(
       and(
         eq(images.workspaceId, workspaceId),
         gt(images.datasetIndex, afterDatasetIndex),
+        // Sharp cannot read video; those rows get their metadata from ffprobe at scan time.
+        eq(images.mediaKind, 'IMAGE'),
         verifyAll
           ? sql`1 = 1`
           : retryFailed
@@ -225,6 +211,20 @@ export function listImages(workspaceId: string): ImageRow[] {
     .all();
 }
 
+export function listSourceImageDuplicates(
+  workspaceId: string,
+): Array<{ id: string; originalPath: string; checksum: string }> {
+  return db
+    .select({
+      id: sourceImageDuplicates.id,
+      originalPath: sourceImageDuplicates.originalPath,
+      checksum: sourceImageDuplicates.checksum,
+    })
+    .from(sourceImageDuplicates)
+    .where(eq(sourceImageDuplicates.workspaceId, workspaceId))
+    .all();
+}
+
 /**
  * Neighboring images by dataset order, for Previous/Next navigation in the
  * annotation workbench. Neighbors are resolved by `datasetIndex` (the stable,
@@ -276,6 +276,25 @@ export function setImageStatus(id: string, status: ImageStatus): void {
   db.update(images).set({ status, updatedAt: Date.now() }).where(eq(images.id, id)).run();
 }
 
+/** Follow a source file that moved; its row, index and annotations stay. */
+export function relocateImage(id: string, originalPath: string, originalFilename: string): void {
+  db.update(images)
+    .set({ originalPath, originalFilename, updatedAt: Date.now() })
+    .where(eq(images.id, id))
+    .run();
+}
+
+/** Fill in what ffprobe could not tell at import time because it was not installed. */
+export function updateVideoProbe(
+  id: string,
+  probe: Pick<ImageRow, 'width' | 'height' | 'durationMs' | 'fps' | 'frameCount'>,
+): void {
+  db.update(images)
+    .set({ ...probe, metadataStatus: 'ANALYZED', metadataError: null, updatedAt: Date.now() })
+    .where(eq(images.id, id))
+    .run();
+}
+
 export interface StatusCounts {
   total: number;
   pending: number;
@@ -309,10 +328,4 @@ export function statusCounts(workspaceId: string): StatusCounts {
     else if (r.status === 'ERROR') counts.error = r.count;
   }
   return counts;
-}
-
-export function workspaceExists(workspaceId: string): boolean {
-  return Boolean(
-    db.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, workspaceId)).get(),
-  );
 }

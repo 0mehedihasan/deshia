@@ -9,10 +9,10 @@ import { db, sqlite } from './client';
  * first DB access. Idempotent: Drizzle tracks applied migrations.
  */
 
-const MIGRATIONS_DIR = resolve(process.env.DESHIA_MIGRATIONS_DIR ?? './src/db/migrations');
+export const MIGRATIONS_DIR = resolve(process.env.DESHIA_MIGRATIONS_DIR ?? './src/db/migrations');
 
-export function runMigrations(): void {
-  migrate(db, { migrationsFolder: MIGRATIONS_DIR });
+export function runMigrations(target: typeof db = db): void {
+  migrate(target, { migrationsFolder: MIGRATIONS_DIR });
 }
 
 // Allow direct execution: `tsx src/db/migrate.ts`. Package type is "module",

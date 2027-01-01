@@ -1,4 +1,4 @@
-import { and, eq, inArray } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { db } from '@/db/client';
 import {
   annotationEvents,
@@ -93,107 +93,68 @@ export function getObjectsForImages(imageIds: readonly string[]): Map<string, An
   return result;
 }
 
-/** Distinct track ids present in a workspace, with counts for the track panel. */
-export function listTracks(
-  workspaceId: string,
-  schemaId: string,
-  schemaVersion: number,
-): Array<{ trackId: string; count: number; labelId: string; geometryType: string }> {
-  const rows = db
-    .select()
-    .from(annotationObjects)
-    .where(
-      and(
-        eq(annotationObjects.workspaceId, workspaceId),
-        eq(annotationObjects.schemaId, schemaId),
-        eq(annotationObjects.schemaVersion, schemaVersion),
-      ),
-    )
-    .all();
-  const tracks = new Map<
-    string,
-    { trackId: string; count: number; labelId: string; geometryType: string }
-  >();
-  for (const row of rows) {
-    if (!row.trackId) continue;
-    const existing = tracks.get(row.trackId);
-    if (existing) existing.count += 1;
-    else
-      tracks.set(row.trackId, {
-        trackId: row.trackId,
-        count: 1,
-        labelId: row.labelId,
-        geometryType: row.geometryType,
-      });
-  }
-  return [...tracks.values()];
-}
-
 /**
  * Replace all objects for one image. Objects are persisted verbatim; validation
  * happens in the domain layer before this call (and again on submit).
  */
-export function saveObjects(input: {
+export interface SaveObjectsInput {
   imageId: string;
   workspaceId: string;
   schemaId: string;
   schemaVersion: number;
   objects: readonly AnnotationObject[];
-}): void {
-  db.transaction((tx) => {
-    tx.delete(annotationObjects).where(eq(annotationObjects.imageId, input.imageId)).run();
-    for (const obj of input.objects) {
-      const row: NewAnnotationObjectRow = {
-        id: obj.id,
-        imageId: input.imageId,
-        workspaceId: input.workspaceId,
-        schemaId: input.schemaId,
-        schemaVersion: input.schemaVersion,
-        labelId: obj.labelId,
-        labelName: obj.labelName,
-        geometryType: geometryTypeOf(obj.geometry),
-        geometryJson: JSON.stringify(obj.geometry),
-        attributesJson: JSON.stringify(obj.attributes),
-        occluded: obj.occluded,
-        zOrder: obj.zOrder,
-        visible: obj.visible,
-        locked: obj.locked,
-        trackId: obj.trackId,
-        frameNumber: obj.frameNumber,
-        outside: obj.outside,
-        source: obj.source,
-        score: obj.score,
-        createdAt: obj.createdAt,
-        updatedAt: obj.updatedAt,
-      };
-      tx.insert(annotationObjects).values(row).run();
-    }
-    tx.insert(annotationEvents)
-      .values({
-        id: newId('evt'),
-        imageId: input.imageId,
-        annotationId: null,
-        kind: 'OBJECTS_SAVED',
-        payload: JSON.stringify({
-          count: input.objects.length,
-          objects: serializeObjects(input.objects),
-        }),
-      })
-      .run();
-  });
 }
 
-/** Delete all objects of an image (used when discarding a draft). */
-export function deleteObjectsForImage(imageId: string): void {
-  db.transaction((tx) => {
-    tx.delete(annotationObjects).where(eq(annotationObjects.imageId, imageId)).run();
-    tx.insert(annotationEvents)
-      .values({
-        id: newId('evt'),
-        imageId,
-        kind: 'OBJECTS_DELETED',
-        payload: '{}',
-      })
-      .run();
-  });
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+export function saveObjects(input: SaveObjectsInput): void {
+  db.transaction((tx) => writeObjects(tx, input));
+}
+
+/** `saveObjects` inside a caller's transaction, so a draft saves all or nothing. */
+export function writeObjects(tx: Tx, input: SaveObjectsInput): void {
+  const previous = tx
+    .delete(annotationObjects)
+    .where(eq(annotationObjects.imageId, input.imageId))
+    .run();
+  // Nothing before, nothing now: a component-only save adds no empty revision.
+  if (previous.changes === 0 && input.objects.length === 0) return;
+  for (const obj of input.objects) {
+    const row: NewAnnotationObjectRow = {
+      id: obj.id,
+      imageId: input.imageId,
+      workspaceId: input.workspaceId,
+      schemaId: input.schemaId,
+      schemaVersion: input.schemaVersion,
+      labelId: obj.labelId,
+      labelName: obj.labelName,
+      geometryType: geometryTypeOf(obj.geometry),
+      geometryJson: JSON.stringify(obj.geometry),
+      attributesJson: JSON.stringify(obj.attributes),
+      occluded: obj.occluded,
+      zOrder: obj.zOrder,
+      visible: obj.visible,
+      locked: obj.locked,
+      trackId: obj.trackId,
+      frameNumber: obj.frameNumber,
+      outside: obj.outside,
+      source: obj.source,
+      score: obj.score,
+      createdAt: obj.createdAt,
+      updatedAt: obj.updatedAt,
+    };
+    tx.insert(annotationObjects).values(row).run();
+  }
+  tx.insert(annotationEvents)
+    .values({
+      id: newId('evt'),
+      imageId: input.imageId,
+      annotationId: null,
+      kind: 'OBJECTS_SAVED',
+      payload: JSON.stringify({
+        count: input.objects.length,
+        objects: serializeObjects(input.objects),
+      }),
+    })
+    .run();
 }

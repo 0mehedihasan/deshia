@@ -21,12 +21,6 @@ export function WorkspaceTopBar({
 }) {
   const tabs = [
     {
-      key: 'analytics' as const,
-      href: `/workspace/${workspaceId}/statistics`,
-      label: 'Statistics',
-      icon: BarChart3,
-    },
-    {
       key: 'dashboard' as const,
       href: `/workspace/${workspaceId}`,
       label: 'Dashboard',
@@ -37,6 +31,12 @@ export function WorkspaceTopBar({
       href: `/workspace/${workspaceId}/annotate`,
       label: 'Annotate',
       icon: PenTool,
+    },
+    {
+      key: 'analytics' as const,
+      href: `/workspace/${workspaceId}/statistics`,
+      label: 'Statistics',
+      icon: BarChart3,
     },
     {
       key: 'schema' as const,
@@ -58,7 +58,7 @@ export function WorkspaceTopBar({
         <Link
           href="/"
           title="All workspaces"
-          className="inline-flex shrink-0 items-center gap-2 rounded px-1 py-0.5 text-text transition-colors hover:text-primary focus-visible:outline-none"
+          className="inline-flex shrink-0 items-center gap-2 rounded px-1 py-0.5 text-text transition-colors hover:text-primary"
         >
           <DeshiaLogo size={20} className="shrink-0" />
           <span className="text-body font-semibold tracking-tight">DeshiA</span>
@@ -76,11 +76,12 @@ export function WorkspaceTopBar({
             <Link
               key={t.key}
               href={t.href}
+              aria-current={t.key === active ? 'page' : undefined}
               className={cn(
                 'inline-flex h-8 items-center gap-1.5 rounded px-2.5 text-meta-lg font-medium transition-colors',
                 t.key === active
-                  ? 'bg-elevated text-text'
-                  : 'text-text-secondary hover:bg-elevated hover:text-text',
+                  ? 'bg-primary/10 text-primary'
+                  : 'text-text-secondary hover:bg-border/40 hover:text-text',
               )}
             >
               <Icon size={15} />
@@ -92,7 +93,8 @@ export function WorkspaceTopBar({
           <Link
             href="/manual"
             title="Manual"
-            className="rounded p-1.5 text-text-secondary transition-colors hover:bg-elevated hover:text-text"
+            aria-label="Manual"
+            className="rounded p-1.5 text-text-secondary transition-colors hover:bg-border/40 hover:text-text"
           >
             <CircleHelp size={16} />
           </Link>

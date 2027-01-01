@@ -26,7 +26,7 @@
   --primary-fg: #05080c;
   --success: #32d583;
   --warning: #f5b942;
-  --error: #f04438;
+  --error: #f4574a;
   --ring: #4da3ff;
 
   --radius: 10px;
@@ -43,13 +43,13 @@
   --text: #111827;
   --text-secondary: #4b5563;
   --muted: #6b7280;
-  --primary: #2563eb;
-  --primary-hover: #1d4ed8;
+  --primary: #1d4ed8;
+  --primary-hover: #1e40af;
   --primary-fg: #ffffff;
-  --success: #059669;
-  --warning: #d97706;
-  --error: #dc2626;
-  --ring: #2563eb;
+  --success: #046c4e;
+  --warning: #a34b08;
+  --error: #b91c1c;
+  --ring: #1d4ed8;
 }
 
 @layer base {
@@ -81,6 +81,20 @@
 
   ::selection {
     background: color-mix(in srgb, var(--primary) 30%, transparent);
+  }
+
+  /* One dropdown look on every platform; :not() outranks the padding utilities. */
+  select:not([multiple]) {
+    appearance: none;
+    padding-right: 26px;
+    text-overflow: ellipsis;
+    background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+      linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+    background-position:
+      right 14px center,
+      right 9px center;
+    background-size: 5px 5px;
+    background-repeat: no-repeat;
   }
 
   /* Thin technical scrollbars. */

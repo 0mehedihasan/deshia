@@ -75,14 +75,6 @@ export function isValidNormalizedBox(box: NormalizedBox): boolean {
   return xMin < xMax && yMin < yMax;
 }
 
-/**
- * Clamp a normalized box back into the unit square while preserving ordering.
- * Returns null if the result would be degenerate.
- */
-export function clampNormalizedBox(box: NormalizedBox): NormalizedBox | null {
-  return normalizedBoxFromCorners(box.xMin, box.yMin, box.xMax, box.yMax);
-}
-
 /** Convert a normalized box to absolute pixels for a given image size. */
 export function normalizedToPixel(box: NormalizedBox, size: ImageSize): PixelBox {
   return {
@@ -125,9 +117,4 @@ export function normalizedToVocPixels(
   xmax = Math.min(Math.max(xmin, xmax), size.width);
   ymax = Math.min(Math.max(ymin, ymax), size.height);
   return { xmin, ymin, xmax, ymax };
-}
-
-/** Normalized area (0..1) of a box. */
-export function normalizedArea(box: NormalizedBox): number {
-  return Math.max(0, box.xMax - box.xMin) * Math.max(0, box.yMax - box.yMin);
 }

@@ -4,6 +4,7 @@ import * as React from 'react';
 import {
   Circle,
   Ellipse,
+  Group,
   Image as KonvaImage,
   Label,
   Layer,
@@ -15,8 +16,8 @@ import {
   Transformer,
 } from 'react-konva';
 import Konva from 'konva';
-import { normalizedBoxFromCorners } from '@/core/annotation/bbox';
-import type { AnnotationObject, NormalizedBox } from '@/types/domain';
+import { clamp01, normalizedBoxFromCorners } from '@/core/annotation/bbox';
+import type { AnnotationObject, RedactionCircle } from '@/types/domain';
 import type { Geometry, GeometryKind, NormPoint } from '@/core/geometry/types';
 import { geometryBounds } from '@/core/geometry/convert';
 import { distanceToSegmentPx } from '@/core/geometry/distance';
@@ -24,12 +25,15 @@ import {
   fitView,
   imageNormToStage,
   stageToImageNorm,
+  wheelZoomFactor,
   zoomViewAt,
   panView,
   type CanvasView,
 } from '@/core/geometry/transform';
+import { offsetGeometry } from '@/core/annotation/objects';
 import { CUBOID_EDGES, cuboidFromBox } from '@/core/geometry/extended-shapes';
 import { geometryVertices, simplifyFreehand } from '@/core/annotation/snapping';
+import { CANVAS_FONT } from './canvas-font';
 
 /**
  * CVAT-parity object canvas.
@@ -52,6 +56,10 @@ export interface ObjectCanvasProps {
   naturalWidth: number;
   naturalHeight: number;
   objects: CanvasObject[];
+  /** Face-mosaic circles, shown for reference; they are edited with the mosaic tool. */
+  redactions: RedactionCircle[];
+  /** Color of the label being drawn. */
+  activeColor: string | null;
   selectedId: string | null;
   /** Multi-selection (Ctrl/Cmd+A, Shift-click) — all selected shapes get handles. */
   selectedIds: string[];
@@ -65,13 +73,12 @@ export interface ObjectCanvasProps {
   onAddObject: (geometry: Geometry) => void;
   onUpdateGeometry: (id: string, geometry: Geometry) => void;
   onUpdateVertex: (id: string, index: number, point: NormPoint) => void;
-  onSelect: (id: string | null) => void;
+  /** `additive` toggles the object in the current selection (Shift-click). */
+  onSelect: (id: string | null, additive?: boolean) => void;
   /** Insert a vertex after the given segment index (double-click an edge). */
   onInsertVertex?: (id: string, index: number, point: NormPoint) => void;
   /** Remove a vertex (right-click a vertex handle). */
   onDeleteVertex?: (id: string, index: number) => void;
-  /** Rename an object's display label (double-click its on-canvas text). */
-  onRenameObject?: (id: string, name: string) => void;
   /** Rubber-band selection of all objects intersecting the rectangle. */
   onSelectObjects?: (ids: string[]) => void;
   /** Display-only image adjustments; never touch source or exported bytes. */
@@ -90,6 +97,9 @@ type PixelPoint = { x: number; y: number };
 
 const HANDLE_FILL = '#F04438';
 const HANDLE_RING = '#FFFFFF';
+
+const TOOL_RAIL_WIDTH = 80;
+const ZOOM_RAIL_WIDTH = 52;
 
 export const ObjectCanvas = React.forwardRef<ObjectCanvasHandle, ObjectCanvasProps>(
   function ObjectCanvas(props, ref) {
@@ -110,11 +120,57 @@ export const ObjectCanvas = React.forwardRef<ObjectCanvasHandle, ObjectCanvasPro
     const imageRef = React.useRef<Konva.Image>(null);
     const adjustments = props.adjustments ?? { brightness: 0, contrast: 0, gamma: 0 };
 
+    React.useEffect(() => {
+      const image = new window.Image();
+      image.crossOrigin = 'anonymous';
+      image.src = props.imageUrl;
+      image.onload = () => setImg(image);
+      image.onerror = () => {
+        // Never keep showing the previous frame under this frame's objects.
+        setImg(null);
+        onImageError?.('Frame could not be loaded.');
+      };
+      return () => {
+        image.onload = null;
+        image.onerror = null;
+      };
+    }, [props.imageUrl, onImageError]);
+
+    React.useEffect(() => {
+      const el = containerRef.current;
+      if (!el) return;
+      const ro = new ResizeObserver((entries) => {
+        const r = entries[0]?.contentRect;
+        if (r) setSize({ width: Math.floor(r.width), height: Math.floor(r.height) });
+      });
+      ro.observe(el);
+      return () => ro.disconnect();
+    }, []);
+
+    const imageSize = { width: naturalWidth, height: naturalHeight };
+    // Fit between the tool rail and the zoom buttons that float over the canvas.
+    const fitted = fitView(
+      Math.max(1, size.width - TOOL_RAIL_WIDTH - ZOOM_RAIL_WIDTH),
+      size.height,
+      imageSize,
+    );
+    const baseView = { ...fitted, offsetX: fitted.offsetX + TOOL_RAIL_WIDTH };
+    const [viewOverride, setViewOverride] = React.useState<CanvasView | null>(null);
+    const view = viewOverride ?? baseView;
+    const pxW = naturalWidth * view.scale;
+    const pxH = naturalHeight * view.scale;
+
     // Display-only Konva filters on a cached image node. Source and exported
     // bytes are untouched.
     React.useEffect(() => {
       const node = imageRef.current;
       if (!node || !img) return;
+      if (!adjustments.brightness && !adjustments.contrast && !adjustments.gamma) {
+        // The cache is a screen-resolution copy; without filters draw the sharp original.
+        node.clearCache();
+        node.filters([]);
+        return;
+      }
       node.cache();
       const filters: Array<(imageData: ImageData) => void> = [];
       if (adjustments.brightness !== 0) filters.push(Konva.Filters.Brighten);
@@ -132,38 +188,11 @@ export const ObjectCanvas = React.forwardRef<ObjectCanvasHandle, ObjectCanvasPro
       }
       node.filters(filters);
       node.brightness(adjustments.brightness);
-      node.contrast(adjustments.contrast);
+      // Konva's contrast runs -100..100, its brightness -1..1.
+      node.contrast(adjustments.contrast * 100);
       node.getLayer()?.batchDraw();
-    }, [img, adjustments.brightness, adjustments.contrast, adjustments.gamma]);
-
-    React.useEffect(() => {
-      const image = new window.Image();
-      image.crossOrigin = 'anonymous';
-      image.src = props.imageUrl;
-      image.onload = () => setImg(image);
-      image.onerror = () => onImageError?.('Frame could not be loaded.');
-      return () => {
-        image.onload = null;
-      };
-    }, [props.imageUrl, onImageError]);
-
-    React.useEffect(() => {
-      const el = containerRef.current;
-      if (!el) return;
-      const ro = new ResizeObserver((entries) => {
-        const r = entries[0]?.contentRect;
-        if (r) setSize({ width: Math.floor(r.width), height: Math.floor(r.height) });
-      });
-      ro.observe(el);
-      return () => ro.disconnect();
-    }, []);
-
-    const imageSize = { width: naturalWidth, height: naturalHeight };
-    const baseView = fitView(size.width, size.height, imageSize);
-    const [viewOverride, setViewOverride] = React.useState<CanvasView | null>(null);
-    const view = viewOverride ?? baseView;
-    const pxW = naturalWidth * view.scale;
-    const pxH = naturalHeight * view.scale;
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [img, adjustments.brightness, adjustments.contrast, adjustments.gamma, pxW, pxH]);
 
     const toStage = React.useCallback(
       (p: NormPoint): PixelPoint => imageNormToStage(p, view, imageSize),
@@ -404,7 +433,7 @@ export const ObjectCanvas = React.forwardRef<ObjectCanvasHandle, ObjectCanvasPro
           height: naturalHeight,
         });
         setFreehand(null);
-        if (!latest.activeLabelId || points.length < 2) return;
+        if (!latest.activeLabelId || points.length < (latest.tool === 'polygon' ? 3 : 2)) return;
         latest.onAddObject(
           latest.tool === 'polygon' ? { kind: 'polygon', points } : { kind: 'polyline', points },
         );
@@ -530,6 +559,14 @@ export const ObjectCanvas = React.forwardRef<ObjectCanvasHandle, ObjectCanvasPro
           setPath([]);
           setRectDraft(null);
           setFourPoints([]);
+        } else if (
+          e.key === 'Enter' &&
+          latestPath.current.path.length > 0 &&
+          !(e.target instanceof HTMLInputElement)
+        ) {
+          // Otherwise Enter would also press whichever tool button has focus.
+          e.preventDefault();
+          latestPath.current.finishPath();
         }
       };
       window.addEventListener('keydown', onKey);
@@ -568,7 +605,7 @@ export const ObjectCanvas = React.forwardRef<ObjectCanvasHandle, ObjectCanvasPro
             onWheel={(e) => {
               e.evt.preventDefault();
               const pos = e.target.getStage()?.getPointerPosition();
-              if (pos) zoomAt(e.evt.deltaY < 0 ? 1.1 : 0.9, pos);
+              if (pos) zoomAt(wheelZoomFactor(e.evt), pos);
             }}
           >
             <Layer>
@@ -597,18 +634,32 @@ export const ObjectCanvas = React.forwardRef<ObjectCanvasHandle, ObjectCanvasPro
                     toNorm={toNorm}
                     selected={obj.id === selectedId || selectedIds.includes(obj.id)}
                     editable={tool === 'select' && !obj.locked}
-                    onSelect={() => props.onSelect(obj.id)}
+                    onSelect={(additive) => props.onSelect(obj.id, additive)}
                     onGeometry={(g) => props.onUpdateGeometry(obj.id, g)}
                     onVertex={(index, p) => props.onUpdateVertex(obj.id, index, p)}
                     onInsertVertex={(index, p) => props.onInsertVertex?.(obj.id, index, p)}
                     onDeleteVertex={(index) => props.onDeleteVertex?.(obj.id, index)}
-                    onRename={(name) => props.onRenameObject?.(obj.id, name)}
                   />
                 ))}
+              {props.redactions.map((c) => {
+                const center = toStage({ x: c.cx, y: c.cy });
+                return (
+                  <Circle
+                    key={c.id}
+                    x={center.x}
+                    y={center.y}
+                    radius={c.r * pxW}
+                    stroke="#F5B942"
+                    strokeWidth={1.5}
+                    fill="rgba(17,21,26,0.45)"
+                    listening={false}
+                  />
+                );
+              })}
               {draftRect && (
                 <Rect
                   {...draftRect}
-                  stroke={activeColorFor(activeLabelId, objects)}
+                  stroke={props.activeColor ?? '#4DA3FF'}
                   strokeWidth={1.5}
                   dash={[6, 4]}
                   fill="rgba(77,163,255,0.12)"
@@ -662,6 +713,7 @@ export const ObjectCanvas = React.forwardRef<ObjectCanvasHandle, ObjectCanvasPro
                     x={8}
                     y={8}
                     text={`4-point rectangle: ${fourPoints.length}/4 corners`}
+                    fontFamily={CANVAS_FONT}
                     fontSize={12}
                     fill="#F5B942"
                     listening={false}
@@ -713,7 +765,7 @@ export const ObjectCanvas = React.forwardRef<ObjectCanvasHandle, ObjectCanvasPro
                 <Text
                   x={draftRect.x}
                   y={Math.max(0, draftRect.y - 20)}
-                  text={`${Math.round(draftRect.width)} × ${Math.round(draftRect.height)} px`}
+                  text={`${Math.round(draftRect.width / view.scale)} × ${Math.round(draftRect.height / view.scale)} px`}
                   fontSize={11}
                   fontFamily="monospace"
                   fill="#F5F7FA"
@@ -728,10 +780,6 @@ export const ObjectCanvas = React.forwardRef<ObjectCanvasHandle, ObjectCanvasPro
   },
 );
 
-function activeColorFor(labelId: string | null, objects: CanvasObject[]): string {
-  return objects.find((o) => o.labelId === labelId)?.color ?? '#4DA3FF';
-}
-
 interface ShapeProps {
   object: CanvasObject;
   size: { width: number; height: number };
@@ -741,12 +789,11 @@ interface ShapeProps {
   toNorm: (p: PixelPoint) => NormPoint;
   selected: boolean;
   editable: boolean;
-  onSelect: () => void;
+  onSelect: (additive: boolean) => void;
   onGeometry: (g: Geometry) => void;
   onVertex: (index: number, p: NormPoint) => void;
   onInsertVertex?: (index: number, p: NormPoint) => void;
   onDeleteVertex?: (index: number) => void;
-  onRename?: (name: string) => void;
 }
 
 /** Render one object and its edit handles. */
@@ -764,7 +811,6 @@ function ObjectShape(props: ShapeProps) {
     onVertex,
     onInsertVertex,
     onDeleteVertex,
-    onRename,
   } = props;
   const shapeRef = React.useRef<Konva.Shape>(null);
   const trRef = React.useRef<Konva.Transformer>(null);
@@ -779,35 +825,54 @@ function ObjectShape(props: ShapeProps) {
     dash,
     fill,
     draggable: editable,
-    onClick: onSelect,
-    onTap: onSelect,
-    listening: editable || selected,
+    onClick: (e: Konva.KonvaEventObject<MouseEvent>) => onSelect(e.evt.shiftKey),
+    onTap: () => onSelect(false),
+    listening: editable,
+    hitStrokeWidth: 12,
   };
 
   React.useEffect(() => {
-    if (selected && trRef.current && shapeRef.current && supportsTransformer(object.geometry)) {
+    if (
+      selected &&
+      editable &&
+      trRef.current &&
+      shapeRef.current &&
+      supportsTransformer(object.geometry)
+    ) {
       trRef.current.nodes([shapeRef.current]);
       trRef.current.getLayer()?.batchDraw();
     }
-  }, [selected, object.geometry]);
-
-  const moveBy = (dxPx: number, dyPx: number) => {
-    const a = toNorm({ x: dxPx, y: dyPx });
-    const b = toNorm({ x: 0, y: 0 });
-    onGeometry(offsetGeometryLocal(object.geometry, a.x - b.x, a.y - b.y));
-  };
-
-  // Konva drag gives absolute positions; compute delta from the geometry's
-  // original top-left rather than tracking a private field.
-  const handleDragEnd = (e: Konva.KonvaEventObject<DragEvent>, origin: PixelPoint) => {
-    const node = e.target;
-    moveBy(node.x() - origin.x, node.y() - origin.y);
-  };
+  }, [selected, editable, object.geometry]);
 
   const g = object.geometry;
   const bounds = geometryBounds(g, size);
   const origin = toStage({ x: bounds.xMin, y: bounds.yMin });
   const labelText = `${object.labelName}${object.occluded ? ' (occluded)' : ''}`;
+
+  /**
+   * Hand the moved/transformed node back to React: read what the gesture did,
+   * then restore the node's own position, scale and rotation. Without the reset
+   * a result React sees as unchanged (e.g. clamped at the edge) would leave the
+   * shape drawn somewhere other than where it is stored.
+   */
+  const settle = (node: Konva.Node, at: PixelPoint, angle = 0) => {
+    const result = {
+      dx: node.x() - at.x,
+      dy: node.y() - at.y,
+      scaleX: Math.abs(node.scaleX()),
+      scaleY: Math.abs(node.scaleY()),
+      angle: ((node.rotation() % 360) + 360) % 360,
+      point: node.getTransform().copy(),
+    };
+    node.position(at);
+    node.scale({ x: 1, y: 1 });
+    node.rotation(angle);
+    return result;
+  };
+  const handleDragEnd = (e: Konva.KonvaEventObject<DragEvent>, at: PixelPoint, angle = 0) => {
+    const { dx, dy } = settle(e.target, at, angle);
+    onGeometry(offsetGeometry(g, dx / stageSize.width, dy / stageSize.height));
+  };
 
   let shape: React.ReactNode = null;
   if (g.kind === 'box') {
@@ -821,16 +886,19 @@ function ObjectShape(props: ShapeProps) {
         height={(g.box.yMax - g.box.yMin) * stageSize.height}
         cornerRadius={2}
         onDragEnd={(e) => handleDragEnd(e, origin)}
-        onTransformEnd={() => {
-          const node = shapeRef.current as Konva.Rect | null;
-          if (!node) return;
-          const sx = node.scaleX();
-          const sy = node.scaleY();
-          node.scaleX(1);
-          node.scaleY(1);
-          const p0 = toNorm({ x: node.x(), y: node.y() });
-          const p1 = toNorm({ x: node.x() + node.width() * sx, y: node.y() + node.height() * sy });
-          onGeometry({ kind: 'box', box: { xMin: p0.x, yMin: p0.y, xMax: p1.x, yMax: p1.y } });
+        onTransformEnd={(e) => {
+          const t = settle(e.target, origin);
+          const xMin = g.box.xMin + t.dx / stageSize.width;
+          const yMin = g.box.yMin + t.dy / stageSize.height;
+          onGeometry({
+            kind: 'box',
+            box: {
+              xMin: clamp01(xMin),
+              yMin: clamp01(yMin),
+              xMax: clamp01(xMin + (g.box.xMax - g.box.xMin) * t.scaleX),
+              yMax: clamp01(yMin + (g.box.yMax - g.box.yMin) * t.scaleY),
+            },
+          });
         }}
       />
     );
@@ -840,34 +908,23 @@ function ObjectShape(props: ShapeProps) {
       <Rect
         {...common}
         ref={shapeRef as React.Ref<Konva.Rect>}
-        x={cx.x - (g.w * stageSize.width) / 2}
-        y={cx.y - (g.h * stageSize.height) / 2}
+        x={cx.x}
+        y={cx.y}
+        offsetX={(g.w * stageSize.width) / 2}
+        offsetY={(g.h * stageSize.height) / 2}
         width={g.w * stageSize.width}
         height={g.h * stageSize.height}
         rotation={g.angle}
-        onDragEnd={(e) => {
-          const node = e.target;
-          const next = toNorm({ x: node.x() + node.width() / 2, y: node.y() + node.height() / 2 });
-          onGeometry({ ...g, cx: next.x, cy: next.y });
-        }}
-        onTransformEnd={() => {
-          const node = shapeRef.current as Konva.Rect | null;
-          if (!node) return;
-          const sx = node.scaleX();
-          const sy = node.scaleY();
-          node.scaleX(1);
-          node.scaleY(1);
-          const center = toNorm({
-            x: node.x() + node.width() / 2,
-            y: node.y() + node.height() / 2,
-          });
+        onDragEnd={(e) => handleDragEnd(e, cx, g.angle)}
+        onTransformEnd={(e) => {
+          const t = settle(e.target, cx, g.angle);
           onGeometry({
             ...g,
-            cx: center.x,
-            cy: center.y,
-            w: Math.max(0.002, g.w * sx),
-            h: Math.max(0.002, g.h * sy),
-            angle: node.rotation(),
+            cx: g.cx + t.dx / stageSize.width,
+            cy: g.cy + t.dy / stageSize.height,
+            w: Math.max(0.002, g.w * t.scaleX),
+            h: Math.max(0.002, g.h * t.scaleY),
+            angle: t.angle,
           });
         }}
       />
@@ -883,25 +940,16 @@ function ObjectShape(props: ShapeProps) {
         radiusX={g.rx * stageSize.width}
         radiusY={g.ry * stageSize.height}
         rotation={g.angle}
-        onDragEnd={(e) => {
-          const next = toNorm({ x: e.target.x(), y: e.target.y() });
-          onGeometry({ ...g, cx: next.x, cy: next.y });
-        }}
-        onTransformEnd={() => {
-          const node = shapeRef.current as Konva.Ellipse | null;
-          if (!node) return;
-          const sx = node.scaleX();
-          const sy = node.scaleY();
-          node.scaleX(1);
-          node.scaleY(1);
-          const center = toNorm({ x: node.x(), y: node.y() });
+        onDragEnd={(e) => handleDragEnd(e, c, g.angle)}
+        onTransformEnd={(e) => {
+          const t = settle(e.target, c, g.angle);
           onGeometry({
             ...g,
-            cx: center.x,
-            cy: center.y,
-            rx: Math.max(0.002, g.rx * sx),
-            ry: Math.max(0.002, g.ry * sy),
-            angle: node.rotation(),
+            cx: g.cx + t.dx / stageSize.width,
+            cy: g.cy + t.dy / stageSize.height,
+            rx: Math.max(0.002, g.rx * t.scaleX),
+            ry: Math.max(0.002, g.ry * t.scaleY),
+            angle: t.angle,
           });
         }}
       />
@@ -937,20 +985,10 @@ function ObjectShape(props: ShapeProps) {
           }
           onInsertVertex(bestIndex + 1, p);
         }}
-        onDragEnd={(e) => handleDragEnd(e, origin)}
-        onTransformEnd={() => {
-          const node = shapeRef.current as Konva.Line | null;
-          if (!node) return;
-          const sx = node.scaleX();
-          const sy = node.scaleY();
-          node.scaleX(1);
-          node.scaleY(1);
-          const scaled = Array.from({ length: g.points.length }, (_, i) => {
-            const px = Number(node.x(i));
-            const py = Number(node.y(i));
-            return toNorm({ x: node.x() + px * sx, y: node.y() + py * sy });
-          });
-          onGeometry({ ...g, points: scaled });
+        onDragEnd={(e) => handleDragEnd(e, { x: 0, y: 0 })}
+        onTransformEnd={(e) => {
+          const { point } = settle(e.target, { x: 0, y: 0 });
+          onGeometry({ ...g, points: pts.map((p) => toNorm(point.point(p))) });
         }}
       />
     );
@@ -969,14 +1007,10 @@ function ObjectShape(props: ShapeProps) {
               y={sp.y}
               radius={selected ? 7 : 5}
               onDragEnd={(e) => {
-                if (g.kind === 'point') {
-                  onGeometry({
-                    kind: 'point',
-                    point: toNorm({ x: e.target.x(), y: e.target.y() }),
-                  });
-                } else {
-                  onVertex(i, toNorm({ x: e.target.x(), y: e.target.y() }));
-                }
+                const { dx, dy } = settle(e.target, sp);
+                const moved = toNorm({ x: sp.x + dx, y: sp.y + dy });
+                if (g.kind === 'point') onGeometry({ kind: 'point', point: moved });
+                else onVertex(i, moved);
               }}
             />
           );
@@ -985,7 +1019,23 @@ function ObjectShape(props: ShapeProps) {
     );
   } else if (g.kind === 'cuboid') {
     shape = (
-      <>
+      <Group
+        draggable={editable}
+        listening={editable}
+        onDragEnd={(e) => handleDragEnd(e, { x: 0, y: 0 })}
+      >
+        {/* Invisible faces, so the cuboid can be picked up anywhere inside it. */}
+        {[g.points.slice(0, 4), g.points.slice(4, 8)].map((face, i) => (
+          <Line
+            key={`face-${i}`}
+            points={face.flatMap((p) => [toStage(p).x, toStage(p).y])}
+            closed
+            fill="transparent"
+            listening={editable}
+            onClick={common.onClick}
+            onTap={common.onTap}
+          />
+        ))}
         {CUBOID_EDGES.map(([a, b], i) => {
           const pa = toStage(g.points[a]!);
           const pb = toStage(g.points[b]!);
@@ -997,12 +1047,13 @@ function ObjectShape(props: ShapeProps) {
               strokeWidth={strokeWidth}
               dash={dash}
               listening={editable}
-              onClick={onSelect}
-              onTap={onSelect}
+              onClick={common.onClick}
+              onTap={common.onTap}
+              hitStrokeWidth={12}
             />
           );
         })}
-      </>
+      </Group>
     );
   }
 
@@ -1013,25 +1064,23 @@ function ObjectShape(props: ShapeProps) {
   return (
     <>
       {shape}
-      <Label x={origin.x} y={Math.max(0, origin.y - 18)} listening={editable}>
+      <Label x={origin.x} y={Math.max(0, origin.y - 18)} listening={false}>
         <Tag fill="rgba(5,8,12,0.88)" cornerRadius={2} />
         <Text
           text={labelText}
+          fontFamily={CANVAS_FONT}
           fontSize={11}
-          fontStyle="bold"
+          fontStyle="600"
           fill={color}
           padding={3}
-          onDblClick={() => {
-            const next = window.prompt('Object label', object.labelName);
-            if (next && next.trim()) onRename?.(next.trim());
-          }}
         />
       </Label>
-      {selected && supportsTransformer(g) && (
+      {selected && editable && supportsTransformer(g) && (
         <Transformer
           ref={trRef}
           rotateEnabled={g.kind === 'rotated_box' || g.kind === 'ellipse'}
           keepRatio={false}
+          flipEnabled={false}
           borderStroke={color}
           anchorStroke={HANDLE_RING}
           anchorFill={HANDLE_FILL}
@@ -1056,7 +1105,10 @@ function ObjectShape(props: ShapeProps) {
                 stroke="#0B0D10"
                 strokeWidth={1}
                 draggable
-                onDragEnd={(e) => onVertex(i, toNorm({ x: e.target.x(), y: e.target.y() }))}
+                onDragEnd={(e) => {
+                  const { dx, dy } = settle(e.target, sp);
+                  onVertex(i, toNorm({ x: sp.x + dx, y: sp.y + dy }));
+                }}
                 onContextMenu={(e) => {
                   e.evt.preventDefault();
                   e.cancelBubble = true;
@@ -1089,34 +1141,4 @@ function supportsTransformer(g: Geometry): boolean {
     g.kind === 'polygon' ||
     g.kind === 'polyline'
   );
-}
-
-/** Mirrors the domain offset helper locally to keep the canvas self-contained. */
-function offsetGeometryLocal(g: Geometry, dx: number, dy: number): Geometry {
-  if (g.kind === 'box') {
-    return {
-      kind: 'box',
-      box: {
-        xMin: g.box.xMin + dx,
-        yMin: g.box.yMin + dy,
-        xMax: g.box.xMax + dx,
-        yMax: g.box.yMax + dy,
-      },
-    };
-  }
-  if (g.kind === 'point') return { kind: 'point', point: { x: g.point.x + dx, y: g.point.y + dy } };
-  if (g.kind === 'rotated_box' || g.kind === 'ellipse')
-    return { ...g, cx: g.cx + dx, cy: g.cy + dy };
-  return { ...g, points: g.points.map((p) => ({ x: p.x + dx, y: p.y + dy })) };
-}
-
-/** Kept for callers that need a normalized box from two stage points. */
-export function stageBox(
-  a: PixelPoint,
-  b: PixelPoint,
-  toNorm: (p: PixelPoint) => NormPoint,
-): NormalizedBox | null {
-  const pa = toNorm(a);
-  const pb = toNorm(b);
-  return normalizedBoxFromCorners(pa.x, pa.y, pb.x, pb.y);
 }

@@ -1,12 +1,15 @@
 import { notFound } from 'next/navigation';
+import { requirePageUser } from '@/core/auth/session';
 import { ensureDatabaseReady } from '@/db/bootstrap';
-import { workspaceRepo } from '@/db/repositories';
+import { schemaRepo, workspaceRepo } from '@/db/repositories';
 import { getBuiltInSchema } from '@/schemas';
 import { Settings } from '@/features/settings/settings';
 
 export const dynamic = 'force-dynamic';
 
-export default function SettingsPage({ params }: { params: { id: string } }) {
+export default async function SettingsPage(props: { params: Promise<{ id: string }> }) {
+  const params = await props.params;
+  await requirePageUser();
   ensureDatabaseReady();
   const ws = workspaceRepo.getWorkspace(params.id);
   if (!ws) notFound();
@@ -19,7 +22,7 @@ export default function SettingsPage({ params }: { params: { id: string } }) {
         name: ws.name,
         sourceDir: ws.sourceDir,
         outputDir: ws.outputDir,
-        schemaId: ws.schemaId,
+        schemaName: schema?.name ?? schemaRepo.getSchema(ws.schemaId)?.name ?? ws.schemaId,
         schemaVersion: ws.schemaVersion,
       }}
       schema={

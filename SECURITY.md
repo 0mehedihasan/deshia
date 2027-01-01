@@ -39,7 +39,12 @@ properties DeshiA actively defends:
   directory; anything else returns `403`/`404`.
 - **Untrusted schema input.** Imported/authored annotation schemas are validated
   with zod before use; malformed schemas are rejected rather than trusted.
-- **No secrets.** DeshiA does not store credentials or tokens.
+- **Local only.** The server listens on `127.0.0.1`, so other computers on the
+  network cannot reach it.
+- **Credentials only in multi-user mode.** By default DeshiA stores none. With
+  `DESHIA_MULTIUSER=1`, salted password hashes and hashed session tokens are kept
+  in the SQLite database. Snapshot backups contain them too, so share backups with
+  care.
 
 ## Out of scope
 

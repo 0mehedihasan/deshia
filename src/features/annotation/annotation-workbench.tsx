@@ -24,16 +24,22 @@ import {
   Lock,
   LockOpen,
   Minus,
+  Maximize,
   MousePointer2,
+  PanelLeft,
+  PanelRight,
   Pencil,
   Redo2,
   RotateCcw,
   ScanFace,
   SkipForward,
+  SlidersHorizontal,
   Square,
   Trash2,
   Undo2,
   Upload,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
@@ -47,7 +53,6 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { StatusBadge } from '@/components/status-badge';
 import { WorkspaceTopBar } from '@/components/workspace-top-bar';
-import { AppFooter } from '@/components/app-footer';
 import { useAnnotationStore, type AnnotationDraft, type AutosaveStatus } from '@/stores/annotation';
 import {
   colorsForView,
@@ -59,19 +64,17 @@ import {
 } from '@/core/annotation/engine';
 import { validateAnnotation } from '@/core/annotation/validate';
 import {
+  fitInsideImage,
   insertGeometryPoint,
+  isValidGeometry,
   nextZOrder,
   removeGeometryPoint,
+  setGeometryPoint,
   validateObjects,
 } from '@/core/annotation/objects';
-import { defaultAttributeValues } from '@/schemas/attributes';
+import { defaultAttributeValues, type AttributeDef } from '@/schemas/attributes';
 import { interpolateTrackObject } from '@/core/annotation/interpolation';
-import {
-  deleteBrowserDraft,
-  draftDiffers,
-  loadBrowserDraft,
-  saveBrowserDraft,
-} from '@/core/recovery/browser-drafts';
+import { deleteBrowserDraft, draftDiffers, loadBrowserDraft } from '@/core/recovery/browser-drafts';
 import {
   listRevisionsAction,
   restoreRevisionAction,
@@ -85,21 +88,30 @@ import {
   importYolo,
   resolveLabel,
   toAnnotationObject,
+  typedAttributes,
 } from '@/core/importer/import-annotations';
 import type { AnnotationSchema } from '@/schemas/types';
 import type {
   AnnotationObject as DomainAnnotationObject,
   AnnotationState,
   AttributeValue,
+  ImageSize,
   ImageStatus,
   Visibility,
 } from '@/types/domain';
 import type { Geometry } from '@/core/geometry/types';
-import { assignPaletteColors } from '@/core/annotation/palette';
+import { colorsForLabels } from '@/core/annotation/palette';
 import { migrateFlatToRecursive } from '@/schemas/migrate';
 import type { RecursiveSchema } from '@/schemas/nodes';
-import { schemaLabels } from '@/schemas/traverse';
-import { saveDraftAction, skipImageAction, submitImageAction } from '@/app/actions/annotation';
+import { allLabels, isAnnotatable, nodePath } from '@/schemas/traverse';
+import { exportableObjects, labelExportNames } from '@/core/exporter/object-formats';
+import { skipImageAction, submitImageAction } from '@/app/actions/annotation';
+import {
+  describeActionError,
+  newerStored,
+  rememberStored,
+  useDraftSaving,
+} from './use-draft-saving';
 import type { CanvasBox } from './annotation-canvas';
 import type { CanvasObject, ObjectCanvasHandle, ObjectTool } from './object-canvas';
 
@@ -121,6 +133,12 @@ const AnnotationCanvas = dynamic(
     ),
   },
 );
+
+const RAIL_BUTTON =
+  'rounded p-1.5 text-text-secondary transition-colors hover:bg-border/40 hover:text-text';
+
+type Side = 'left' | 'right';
+const PANELS_KEY = 'deshia-hidden-panels';
 
 const VISIBILITIES: Visibility[] = ['VISIBLE', 'OCCLUDED', 'NOT_VISIBLE'];
 const VIS_LABEL: Record<Visibility, string> = {
@@ -159,24 +177,24 @@ const GEOMETRY_SHORT: Record<string, string> = {
 };
 
 function shortGeometryTypes(kinds: readonly string[] | undefined): string {
-  if (!kinds || kinds.length === 0) return 'any';
+  // Every shape allowed is the default; only a restriction is worth showing.
+  if (!kinds || kinds.length === 0 || kinds.length === OBJECT_TOOLS.length - 1) return '';
   const shown = kinds.slice(0, 3).map((kind) => GEOMETRY_SHORT[kind] ?? kind);
   return kinds.length > 3 ? `${shown.join('/')}+${kinds.length - 3}` : shown.join('/');
 }
 
-/**
- * Turn a thrown action error into an annotator-facing message. A dead local
- * backend makes a server action's POST reject with a WebKit/Chromium network
- * error ("Load failed" / "Failed to fetch" / "NetworkError"); surface that as an
- * actionable message rather than a raw fetch string, and reassure that the draft
- * is kept in memory so nothing is lost.
- */
-function describeActionError(err: unknown, fallback: string): string {
-  const msg = err instanceof Error ? err.message : String(err ?? '');
-  if (/load failed|failed to fetch|networkerror|network error/i.test(msg)) {
-    return 'Lost connection to the local DeshiA server — your draft is kept here. Please retry; if it persists, restart the app.';
-  }
-  return msg || fallback;
+function blankDraft(imageId: string, schema: AnnotationSchema): AnnotationDraft {
+  return {
+    imageId,
+    schemaId: schema.id,
+    schemaVersion: schema.version,
+    classKey: null,
+    viewKey: null,
+    componentVisibility: {},
+    boxes: [],
+    objects: [],
+    redactions: [],
+  };
 }
 
 export interface WorkbenchImage {
@@ -185,6 +203,8 @@ export interface WorkbenchImage {
   filename: string;
   width: number;
   height: number;
+  /** Size as displayed: `width`/`height` with the EXIF rotation applied. */
+  displaySize: ImageSize;
   status: ImageStatus;
   extension: string;
   detectedFormat: string | null;
@@ -230,6 +250,7 @@ export function AnnotationWorkbench({
   total?: number;
 }) {
   const router = useRouter();
+  const isVideo = image?.mediaKind === 'VIDEO';
   const store = useAnnotationStore();
   const { draft } = store;
 
@@ -242,7 +263,6 @@ export function AnnotationWorkbench({
    *  generalized, many-objects-per-image CVAT-style editor. */
   const [hiddenLabels, setHiddenLabels] = React.useState<Set<string>>(new Set());
   const [lockedLabels, setLockedLabels] = React.useState<Set<string>>(new Set());
-  const [serverRevision, setServerRevision] = React.useState(0);
   const [mode, setMode] = React.useState<'components' | 'objects'>('components');
   const [objectTool, setObjectTool] = React.useState<ObjectTool>('select');
   const [rectangleMethod, setRectangleMethod] = React.useState<'two-point' | 'four-point'>(
@@ -255,34 +275,59 @@ export function AnnotationWorkbench({
   const [busy, setBusy] = React.useState<null | 'submit' | 'skip'>(null);
   const [submitErrors, setSubmitErrors] = React.useState<string[]>([]);
 
+  const [hiddenPanels, setHiddenPanels] = React.useState<readonly Side[]>([]);
+  React.useEffect(() => {
+    const stored = localStorage.getItem(PANELS_KEY) ?? '';
+    setHiddenPanels((['left', 'right'] as const).filter((side) => stored.includes(side)));
+  }, []);
+  const togglePanel = (side: Side) => {
+    const next = hiddenPanels.includes(side)
+      ? hiddenPanels.filter((s) => s !== side)
+      : [...hiddenPanels, side];
+    setHiddenPanels(next);
+    localStorage.setItem(PANELS_KEY, next.join(' '));
+  };
+  // A failed submit is explained in the right panel, so it cannot stay hidden.
+  const showRight = !hiddenPanels.includes('right') || submitErrors.length > 0;
+  const showLeft = !hiddenPanels.includes('left');
+
+  const [conflictState, setConflictState] = React.useState<AnnotationState | null>(null);
+  const { save, enqueue, payloadFor, markStored } = useDraftSaving(workspaceId, setConflictState);
+  /** The draft as it was when this image was opened (target of Reset). */
+  const openedDraft = React.useRef<AnnotationDraft | null>(null);
+
   // Initialize the working draft for the presented image (resume or fresh).
   React.useEffect(() => {
     if (!image) {
       store.reset();
       return;
     }
-    if (initialState) {
-      store.loadFromState(initialState);
-    } else {
-      store.loadDraft({
-        imageId: image.id,
-        schemaId: schema.id,
-        schemaVersion: schema.version,
-        classKey: null,
-        viewKey: null,
-        componentVisibility: {},
-        boxes: [],
-        objects: [],
-        redactions: [],
-      });
-    }
+    const revision = initialState?.saveRevision ?? 0;
+    const stored = newerStored(image.id, revision);
+    if (stored) store.loadDraft(stored);
+    else if (initialState) store.loadFromState(initialState);
+    else store.loadDraft(blankDraft(image.id, schema));
+    const opened = useAnnotationStore.getState().draft!;
+    openedDraft.current = opened;
+    if (!stored) rememberStored(opened, revision);
+    if (isVideo || (recursiveSchema && opened.boxes.length === 0)) setMode('objects');
+    else if (opened.boxes.length > 0) setMode('components');
+    else if (opened.objects.length > 0) setMode('objects');
     setActiveComponentKey(null);
     setBlurArmed(false);
     setFrameNumber(0);
     setFrameError(null);
-    setServerRevision(initialState?.saveRevision ?? 0);
     setConflictState(null);
     setSubmitErrors([]);
+    // Leaving this image, by any route: hand pending edits to the server first.
+    return () => {
+      const edited = useAnnotationStore.getState().autosave !== 'idle';
+      // The next screen may have been rendered before the last save, even one
+      // that has finished by now; let it show the result.
+      void save().then((ok) => {
+        if (ok && edited) router.refresh();
+      });
+    };
     // Only re-init when the target image changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [image?.id]);
@@ -294,22 +339,13 @@ export function AnnotationWorkbench({
     let cancelled = false;
     void (async () => {
       try {
-        const stored = await loadBrowserDraft(image.id, 0);
-        if (!stored || cancelled) return;
-        const persisted: AnnotationDraft | null = initialState
-          ? {
-              imageId: initialState.imageId,
-              schemaId: initialState.schemaId,
-              schemaVersion: initialState.schemaVersion,
-              classKey: initialState.classKey,
-              viewKey: initialState.viewKey,
-              componentVisibility: initialState.componentVisibility,
-              boxes: initialState.boxes,
-              objects: initialState.objects,
-              redactions: initialState.redactions,
-            }
-          : null;
-        if (draftDiffers(stored.draft, persisted)) setRecovery(stored);
+        const found = await loadBrowserDraft(image.id);
+        const opened = openedDraft.current;
+        if (!found || cancelled || opened?.imageId !== image.id) return;
+        // Drafts written by older builds may lack newer fields.
+        const draft = { ...blankDraft(image.id, schema), ...found.draft };
+        if (draftDiffers(draft, opened)) setRecovery({ ...found, draft });
+        else void deleteBrowserDraft(image.id).catch(() => undefined);
       } catch {
         // IndexedDB is optional; absence never blocks annotation.
       }
@@ -325,7 +361,7 @@ export function AnnotationWorkbench({
     void listRevisionsAction(image.id).then((res) => {
       if (res.ok) setRevisions(res.entries);
     });
-  }, [image, mode]);
+  }, [image, mode, store.lastSavedAt]);
 
   const classKeys = listClassKeys(schema);
   const classKey = draft?.classKey ?? null;
@@ -358,12 +394,32 @@ export function AnnotationWorkbench({
     () => recursiveSchema ?? migrateFlatToRecursive(schema),
     [recursiveSchema, schema],
   );
-  const labels = React.useMemo(() => schemaLabels(activeRecursiveSchema), [activeRecursiveSchema]);
-  const labelColors = React.useMemo(() => assignPaletteColors(labels.map((l) => l.id)), [labels]);
+  // Archived and disabled labels still name and colour the objects that use them;
+  // only the active ones can be drawn with.
+  const knownLabels = React.useMemo(
+    () => allLabels(activeRecursiveSchema),
+    [activeRecursiveSchema],
+  );
+  const labels = React.useMemo(() => knownLabels.filter(isAnnotatable), [knownLabels]);
+  const labelColors = React.useMemo(() => colorsForLabels(knownLabels), [knownLabels]);
+  const labelGroups = React.useMemo(
+    () =>
+      new Map(
+        labels.map((l) => [
+          l.id,
+          nodePath(activeRecursiveSchema.roots, l.id)
+            .slice(0, -1)
+            .map((n) => n.name),
+        ]),
+      ),
+    [labels, activeRecursiveSchema],
+  );
+  const activeLabel = labels.find((l) => l.id === activeLabelId);
+  const toolAllowed = (tool: ObjectTool, label = activeLabel) =>
+    tool === 'select' || !label?.geometryTypes?.length || label.geometryTypes.includes(tool);
   // Video frames: the persisted objects at the current frame are keyframes.
   // Objects belonging to a track are interpolated on read for frames without a
   // keyframe; a real keyframe always wins over an interpolated one.
-  const isVideo = image?.mediaKind === 'VIDEO';
   const handleFrameError = React.useCallback(
     () =>
       setFrameError(
@@ -380,7 +436,7 @@ export function AnnotationWorkbench({
     if (!isVideo || !image) return [];
     const all = draft?.objects ?? [];
     const trackIds = [...new Set(all.map((o) => o.trackId).filter((t): t is string => !!t))];
-    const size = { width: image.width, height: image.height };
+    const size = image.displaySize;
     const out: DomainAnnotationObject[] = [];
     for (const trackId of trackIds) {
       if (all.some((o) => o.trackId === trackId && o.frameNumber === frameNumber)) continue;
@@ -394,12 +450,12 @@ export function AnnotationWorkbench({
     return out;
   }, [draft?.objects, frameNumber, image, isVideo]);
   const tracks = React.useMemo(() => {
-    const map = new Map<string, { id: string; count: number; labelName: string }>();
+    const map = new Map<string, { id: string; objectIds: string[]; labelName: string }>();
     for (const o of draft?.objects ?? []) {
       if (!o.trackId) continue;
       const existing = map.get(o.trackId);
-      if (existing) existing.count += 1;
-      else map.set(o.trackId, { id: o.trackId, count: 1, labelName: o.labelName });
+      if (existing) existing.objectIds.push(o.id);
+      else map.set(o.trackId, { id: o.trackId, objectIds: [o.id], labelName: o.labelName });
     }
     return [...map.values()];
   }, [draft?.objects]);
@@ -421,8 +477,8 @@ export function AnnotationWorkbench({
     });
 
   const objectValidation = React.useMemo(
-    () => validateObjects(draft?.objects ?? [], new Map(labels.map((l) => [l.id, l]))),
-    [draft?.objects, labels],
+    () => validateObjects(draft?.objects ?? [], new Map(knownLabels.map((l) => [l.id, l]))),
+    [draft?.objects, knownLabels],
   );
 
   // Live validation against the schema (drives Submit enablement).
@@ -440,12 +496,12 @@ export function AnnotationWorkbench({
       redactions: draft.redactions,
       status: 'DRAFT',
       annotationVersion: 1,
-      saveRevision: serverRevision,
+      saveRevision: 0,
       createdAt: 0,
       updatedAt: 0,
     };
     return validateAnnotation(schema, state);
-  }, [draft, image, schema, serverRevision]);
+  }, [draft, image, schema]);
 
   // ---- handlers ----
   const selectClass = (key: string) => {
@@ -455,73 +511,12 @@ export function AnnotationWorkbench({
   };
 
   const selectView = (key: string) => {
-    store.setView(key);
+    const visibility = resolveComponents(schema, classKey!, key).map(
+      (c) => [c.key, defaultVisibility(c)] as const,
+    );
+    store.setView(key, Object.fromEntries(visibility));
     setActiveComponentKey(null);
     setBlurArmed(false);
-    // Seed default visibility for each component of the new view.
-    for (const c of resolveComponents(schema, classKey!, key)) {
-      store.setVisibility(c.key, defaultVisibility(c));
-    }
-  };
-
-  const buildPayload = () => ({
-    imageId: draft!.imageId,
-    workspaceId,
-    classKey: draft!.classKey,
-    viewKey: draft!.viewKey,
-    componentVisibility: draft!.componentVisibility,
-    boxes: draft!.boxes.map((b) => ({
-      componentKey: b.componentKey,
-      box: b.box,
-      visibility: b.visibility,
-      vehicleInstanceId: b.vehicleInstanceId ?? null,
-    })),
-    objects: draft!.objects,
-    expectedRevision: serverRevision,
-    redactions: draft!.redactions,
-  });
-
-  // Debounced autosave whenever the draft is dirty.
-  React.useEffect(() => {
-    if (!draft || !image) return;
-    if (store.autosave !== 'dirty') return;
-    const handle = setTimeout(async () => {
-      store.markSaving();
-      try {
-        const res = await saveDraftAction(buildPayload());
-        if (res.ok) {
-          store.markSaved(res.savedAt);
-          setServerRevision(res.revision);
-          void saveBrowserDraft(draft, isVideo ? frameNumber : 0).catch(() => undefined);
-        } else if (res.conflict && res.state) {
-          setConflictState(res.state);
-          store.markError(res.error);
-        } else store.markError(res.error);
-      } catch (err) {
-        // A rejected server action must never leave the UI stuck on "Saving…".
-        store.markError(describeActionError(err, 'Autosave failed unexpectedly.'));
-      }
-    }, 800);
-    return () => clearTimeout(handle);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [store.autosave, draft]);
-
-  const saveNow = async () => {
-    if (!draft) return;
-    store.markSaving();
-    try {
-      const res = await saveDraftAction(buildPayload());
-      if (res.ok) {
-        store.markSaved(res.savedAt);
-        setServerRevision(res.revision);
-        void saveBrowserDraft(draft, isVideo ? frameNumber : 0).catch(() => undefined);
-      } else if (res.conflict && res.state) {
-        setConflictState(res.state);
-        store.markError(res.error);
-      } else store.markError(res.error);
-    } catch (err) {
-      store.markError(describeActionError(err, 'Save failed unexpectedly.'));
-    }
   };
 
   const goToNext = (nextImageId: string | null) => {
@@ -529,18 +524,28 @@ export function AnnotationWorkbench({
     else router.push(`/workspace/${workspaceId}`);
   };
 
-  // Free dataset-order paging (does not submit/skip). The debounced autosave
-  // keeps the current draft; navigating away never discards it.
-  const goToImage = (id: string) => router.push(`/workspace/${workspaceId}/annotate?image=${id}`);
+  // Free dataset-order paging (does not submit/skip). Stays put when the draft
+  // cannot be stored, so the reason is visible instead of the work vanishing.
+  const goToImage = async (id: string) => {
+    if (await save()) router.push(`/workspace/${workspaceId}/annotate?image=${id}`);
+  };
 
   const submit = async () => {
-    if (!draft) return;
     setBusy('submit');
     setSubmitErrors([]);
     try {
-      const res = await submitImageAction(buildPayload());
+      const res = await enqueue(async () => {
+        const current = useAnnotationStore.getState().draft!;
+        const result = await submitImageAction(payloadFor(current), mode);
+        // A failed export still stored the draft, so its revision moved on too.
+        if (result.revision !== undefined) markStored(current, result.revision);
+        return result;
+      });
       if (res.ok) goToNext(res.nextImageId);
-      else setSubmitErrors(res.errors);
+      else {
+        if (res.conflict && res.state) setConflictState(res.state);
+        setSubmitErrors(res.errors);
+      }
     } catch (err) {
       setSubmitErrors([describeActionError(err, 'Submit failed unexpectedly.')]);
     } finally {
@@ -552,6 +557,8 @@ export function AnnotationWorkbench({
     if (!image) return;
     setBusy('skip');
     try {
+      // Saving marks an image in progress, so it has to happen before the skip.
+      if (!(await save())) return;
       const res = await skipImageAction(workspaceId, image.id);
       if (res.ok) goToNext(res.nextImageId);
       else setSubmitErrors([res.error ?? 'Could not skip image.']);
@@ -570,8 +577,7 @@ export function AnnotationWorkbench({
   const [showHistory, setShowHistory] = React.useState(false);
   const [confirmClear, setConfirmClear] = React.useState(false);
   const [objectFilter, setObjectFilter] = React.useState('');
-  const [conflictState, setConflictState] = React.useState<AnnotationState | null>(null);
-  const objectCanvasRef = React.useRef<ObjectCanvasHandle>(null);
+  const canvasRef = React.useRef<ObjectCanvasHandle>(null);
   const [adjustments, setAdjustments] = React.useState({ brightness: 0, contrast: 0, gamma: 0 });
   const [adjustOpen, setAdjustOpen] = React.useState(false);
   const [recovery, setRecovery] = React.useState<{
@@ -583,76 +589,122 @@ export function AnnotationWorkbench({
     setImportError(null);
     try {
       const text = await file.text();
-      const size = { width: image?.width ?? 0, height: image?.height ?? 0 };
+      const size = image!.displaySize;
       const name = file.name.toLowerCase();
-      if (name.endsWith('.json')) {
-        const native = importNativeProject(text);
-        if (native.length > 0) {
-          const known = native.filter((o) => labels.some((l) => l.id === o.labelId));
-          store.addObjects(known);
-          if (known.length < native.length) {
-            setImportError(`${native.length - known.length} object(s) skipped: unknown label ids.`);
-          }
-          return;
-        }
+      const names = labelExportNames(activeRecursiveSchema);
+      const refs = knownLabels.map((l) => ({ ...l, name: names.get(l.id) ?? l.name }));
+      const labelFor = (ref: string) => {
+        const id = resolveLabel(ref, refs) ?? resolveLabel(ref, knownLabels);
+        return knownLabels.find((l) => l.id === id);
+      };
+      let found: DomainAnnotationObject[] = name.endsWith('.json') ? importNativeProject(text) : [];
+      let total = found.length;
+      if (total > 0) {
+        found = found.filter((o) => labelFor(o.labelId));
+      } else {
+        const entries = name.endsWith('.txt')
+          ? // YOLO class ids follow classes.txt, which lists archived labels as well.
+            importYolo(
+              text,
+              knownLabels.map((l) => l.id),
+            )
+          : name.endsWith('.xml')
+            ? // CVAT wraps everything in <annotations>, Pascal VOC in <annotation>.
+              /<annotations\b/i.test(text)
+              ? importCvat(text, size)
+              : importVoc(text, size)
+            : importCoco(text, size);
+        total = entries.length;
+        found = entries.flatMap((entry) => {
+          const label = labelFor(entry.labelRef);
+          if (!label) return [];
+          const attributes = typedAttributes(label.attributes ?? [], entry.attributes);
+          return [toAnnotationObject({ ...entry, attributes }, label.id, label.name, '', 0)];
+        });
       }
-      let entries;
-      if (name.endsWith('.txt'))
-        entries = importYolo(
-          text,
-          labels.map((l) => l.id),
+      const usable = found
+        .map((o) => ({
+          ...o,
+          geometry: fitInsideImage(o.geometry, size),
+          frameNumber: isVideo ? o.frameNumber || frameNumber : 0,
+        }))
+        .filter((o) => isValidGeometry(o.geometry));
+      store.addObjects(usable);
+      if (usable.length === 0) {
+        setImportError('No objects found, or no label names matched this schema.');
+      } else if (usable.length < total) {
+        setImportError(
+          `${total - usable.length} of ${total} objects skipped: unknown label or invalid shape.`,
         );
-      else if (name.endsWith('.xml'))
-        entries = /<annotation\b/i.test(text) ? importCvat(text, size) : importVoc(text, size);
-      else entries = importCoco(text, size);
-      const mapped: DomainAnnotationObject[] = [];
-      entries.forEach((entry, i) => {
-        const labelId = resolveLabel(entry.labelRef, labels);
-        if (!labelId) return;
-        const label = labels.find((l) => l.id === labelId);
-        mapped.push(
-          toAnnotationObject(
-            entry,
-            labelId,
-            label?.name ?? labelId,
-            `imported_${Date.now().toString(36)}_${i}`,
-            nextZOrder(draft?.objects ?? []) + i,
-          ),
-        );
-      });
-      if (mapped.length === 0) {
-        setImportError('No objects found, or no label refs matched this schema.');
-        return;
       }
-      store.addObjects(mapped);
     } catch (err) {
       setImportError(describeActionError(err, 'Could not import annotations.'));
     }
   };
 
   const addObject = (geometry: Geometry) => {
-    if (!activeLabelId) return;
-    const label = labels.find((l) => l.id === activeLabelId);
+    if (!activeLabel) return;
+    const fitted = fitInsideImage(geometry, image!.displaySize);
+    if (!isValidGeometry(fitted)) return;
     store.addObject(
-      activeLabelId,
-      label?.name ?? activeLabelId,
-      geometry,
+      activeLabel.id,
+      activeLabel.name,
+      fitted,
       nextZOrder(draft?.objects ?? []),
       isVideo ? frameNumber : 0,
-      defaultAttributeValues(label?.attributes ?? []),
+      defaultAttributeValues(activeLabel.attributes ?? []),
     );
   };
 
+  /** Editing an interpolated object makes it a real keyframe at this frame. */
+  const editGeometry = (id: string, edit: (geometry: Geometry) => Geometry) => {
+    const target = displayObjects.find((o) => o.id === id);
+    if (!target) return;
+    const geometry = fitInsideImage(edit(target.geometry), image!.displaySize);
+    if (!isValidGeometry(geometry)) return;
+    if (interpolatedObjects.includes(target)) {
+      store.addKeyframe({ ...target, geometry }, frameNumber);
+    } else store.updateObjectGeometry(id, geometry);
+  };
+
+  /** Make a label active and arm a tool it can be drawn with, so the next drag draws. */
+  const pickLabel = (id: string) => {
+    setActiveLabelId(id);
+    const label = labels.find((l) => l.id === id);
+    if (objectTool === 'select' || !toolAllowed(objectTool, label)) {
+      setObjectTool(OBJECT_TOOLS.find((t) => t.key !== 'select' && toolAllowed(t.key, label))!.key);
+    }
+  };
+
   const chooseLabel = (id: string) => {
-    setActiveLabelId((current) => (current === id ? null : id));
-    setMode('objects');
+    if (activeLabelId === id) setActiveLabelId(null);
+    else pickLabel(id);
     store.selectBox(null);
   };
 
   const chooseTool = (next: ObjectTool) => {
-    setObjectTool((current) => (current === next ? 'select' : next));
+    if (!toolAllowed(next)) return;
+    setObjectTool(next);
     setFinishToken(0);
     store.selectObject(null);
+  };
+
+  const isLocked = (o: DomainAnnotationObject) => o.locked || lockedLabels.has(o.labelId);
+
+  const deleteSelectedObjects = () => {
+    const s = useAnnotationStore.getState();
+    s.removeObjects(
+      (s.draft?.objects ?? [])
+        .filter((o) => s.selectedObjectIds.includes(o.id) && !isLocked(o))
+        .map((o) => o.id),
+    );
+  };
+
+  /** An immutable attribute locks once it has been saved with a value. */
+  const attributeLocked = (objectId: string, def: AttributeDef) => {
+    if (def.mutable !== false) return false;
+    const saved = openedDraft.current?.objects.find((o) => o.id === objectId)?.attributes[def.key];
+    return saved !== undefined && saved !== null && saved !== '' && String(saved) !== '';
   };
 
   const armDraw = (componentKey: string) => {
@@ -678,123 +730,148 @@ export function AnnotationWorkbench({
     (draft?.boxes ?? []).filter((b) => b.componentKey === key).length;
 
   const resetDraft = () => {
-    if (!image) return;
-    if (initialState) store.loadFromState(initialState);
-    else
-      store.loadDraft({
-        imageId: image.id,
-        schemaId: schema.id,
-        schemaVersion: schema.version,
-        classKey: null,
-        viewKey: null,
-        componentVisibility: {},
-        boxes: [],
-        objects: [],
-        redactions: [],
-      });
+    if (!openedDraft.current) return;
+    store.replaceDraft(openedDraft.current);
     setActiveComponentKey(null);
     setBlurArmed(false);
     setSubmitErrors([]);
   };
 
   const activeColor = activeComponentKey ? (colors.get(activeComponentKey)?.border ?? null) : null;
-  const canSubmit =
+  const exportable = exportableObjects(draft?.objects ?? []).length;
+  const submitBlocker =
     mode === 'components'
-      ? !!validation?.ok && !busy
-      : objectValidation.length === 0 && (draft?.objects.length ?? 0) > 0 && !busy;
+      ? validation?.ok
+        ? null
+        : 'Resolve validation errors first'
+      : objectValidation.length > 0
+        ? 'Resolve validation errors first'
+        : exportable === 0
+          ? 'Draw at least one visible object first'
+          : null;
+  // Submit exports one layer; say what stays behind instead of dropping it quietly.
+  const leftOut = [
+    isVideo
+      ? 'Submit writes CVAT video XML and a project file. The video itself is not copied.'
+      : null,
+    mode === 'objects' && !isVideo && (draft?.objects.length ?? 0) > exportable
+      ? `${(draft?.objects.length ?? 0) - exportable} hidden or out-of-scene object(s) will not be exported.`
+      : null,
+    mode === 'objects' && (draft?.boxes.length ?? 0) > 0
+      ? `${draft?.boxes.length} component box(es) are not part of an Objects submit.`
+      : null,
+    mode === 'components' && (draft?.objects.length ?? 0) > 0
+      ? `${draft?.objects.length} object(s) are not part of a Components submit.`
+      : null,
+  ].filter((m): m is string => m !== null);
+  // Custom schemas and video have no component workflow, but boxes saved earlier stay reachable.
+  const showComponentsMode = !isVideo && (!recursiveSchema || (draft?.boxes.length ?? 0) > 0);
   const selectedBox = draft?.boxes.find((b) => b.id === store.selectedBoxId) ?? null;
   const selectedRedaction =
     draft?.redactions.find((c) => c.id === store.selectedRedactionId) ?? null;
 
-  // Canvas keyboard shortcuts. Escape cancels an armed draw, then clears the
-  // selection; Delete/Backspace removes the selected box. Guarded so typing in a
-  // form control (class/view selects, inputs) never deletes a box, and disabled
-  // while a submit/skip is in flight. State is read via getState() so the handler
-  // always sees the latest selection without re-subscribing on every change.
+  // Canvas keyboard shortcuts. Re-subscribed on every render so the handler always
+  // sees current state; ignored while typing or while a dialog is open.
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = document.activeElement;
       const typing =
         el instanceof HTMLElement &&
-        (el.tagName === 'INPUT' ||
-          el.tagName === 'TEXTAREA' ||
-          el.tagName === 'SELECT' ||
+        (el.matches('textarea, input:not([type=range], [type=checkbox], [type=color])') ||
           el.isContentEditable);
       const s = useAnnotationStore.getState();
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+      const command = e.metaKey || e.ctrlKey;
+      const key = e.key.toLowerCase();
+      const blocked = busy || !!document.querySelector('[role="dialog"]');
+      if (command && key === 's') {
+        e.preventDefault(); // Never the browser's own "save page".
+        if (typing) el.blur(); // Applies what was typed.
+        if (!blocked && !e.repeat) void save();
+        return;
+      }
+      if (typing || blocked) return;
+      if (command && e.key === 'Enter') {
         e.preventDefault();
-        if (e.shiftKey) s.redo();
+        if (!submitBlocker && !e.repeat) void submit();
+        return;
+      }
+      if (command && (key === 'z' || key === 'y')) {
+        e.preventDefault();
+        if (key === 'y' || e.shiftKey) s.redo();
         else s.undo();
         return;
       }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y') {
-        e.preventDefault();
-        s.redo();
-        return;
-      }
-      if (mode === 'objects' && (e.metaKey || e.ctrlKey) && !typing) {
-        const key = e.key.toLowerCase();
+      if (command) {
+        if (mode !== 'objects') return;
         if (key === 'a') {
           e.preventDefault();
-          s.selectObjects((draft?.objects ?? []).map((o) => o.id));
-          return;
-        }
-        if (key === 'c') {
-          setClipboardReady(true);
-          return;
-        }
-        if (key === 'v' && clipboardReady) {
+          s.selectObjects(canvasObjects.filter((o) => o.visible && !o.locked).map((o) => o.id));
+        } else if (key === 'c') {
+          setClipboardReady(s.selectedObjectIds.length > 0);
+        } else if (key === 'v' && clipboardReady) {
           e.preventDefault();
           s.duplicateSelected();
-          return;
         }
+        return;
       }
-      if (e.key === '?' && !typing) {
+      if (e.key === '?') {
         e.preventDefault();
         router.push('/manual');
         return;
       }
-      if (mode === 'objects' && !typing && /^[1-9]$/.test(e.key)) {
-        if (e.altKey) {
-          const label = labels[Number(e.key) - 1];
-          if (label) {
-            setActiveLabelId(label.id);
-            setObjectTool('box');
-          }
-          return;
-        }
-        const tool = OBJECT_TOOLS[Number(e.key) - 1]?.key;
-        if (tool) chooseTool(tool);
+      // `code`, because Alt+digit types a symbol on macOS.
+      const digit = /^(?:Digit|Numpad)([1-9])$/.exec(e.code)?.[1];
+      if (mode === 'components' && digit && !e.shiftKey && !e.altKey) {
+        const component = components[Number(digit) - 1];
+        if (component && component.box !== 'none') armDraw(component.key);
         return;
+      }
+      if (mode === 'objects' && digit && !e.shiftKey) {
+        const index = Number(digit) - 1;
+        if (e.altKey) {
+          e.preventDefault();
+          const label = labels[index];
+          if (!label) return;
+          pickLabel(label.id);
+        } else {
+          const tool = OBJECT_TOOLS[index]?.key;
+          if (tool) chooseTool(tool);
+        }
+        return;
+      }
+      // A focused dropdown uses letters to jump to an option.
+      if (!e.altKey && !(el instanceof HTMLSelectElement)) {
+        const target = key === 'a' ? prevImageId : key === 'd' ? nextImageId : null;
+        if (target && !e.repeat) void goToImage(target);
+        else if (key === 'f') canvasRef.current?.fit();
+        else if (key === '+' || key === '=') canvasRef.current?.zoomIn();
+        else if (key === '-') canvasRef.current?.zoomOut();
+        else if (key === '[') togglePanel('left');
+        else if (key === ']') togglePanel('right');
       }
       if (e.key === 'Escape') {
         // Peel state back one layer at a time: disarm the active tool first,
         // then clear whichever object is selected (box takes priority).
-        if (mode === 'objects') {
+        if (blurArmed) setBlurArmed(false);
+        else if (mode === 'objects') {
           s.selectObject(null);
           setObjectTool('select');
         } else if (activeComponentKey) setActiveComponentKey(null);
-        else if (blurArmed) setBlurArmed(false);
         else if (s.selectedBoxId) s.selectBox(null);
         else if (s.selectedRedactionId) s.selectRedaction(null);
         return;
       }
-      if ((e.key === 'Delete' || e.key === 'Backspace') && !typing && !busy) {
-        // Always suppress the default first: outside an input a bare Backspace
-        // triggers browser "back" navigation in dev/browser mode, which would
-        // blow away the annotation screen. Delete has no default, so this is a
-        // no-op for it. Then remove the selected box, or else the selected
-        // face-blur circle when no box is selected.
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        // A bare Backspace navigates back in some webviews; never let it.
         e.preventDefault();
-        if (mode === 'objects' && s.selectedObjectId) s.removeObject(s.selectedObjectId);
+        if (mode === 'objects' && s.selectedObjectIds.length > 0) deleteSelectedObjects();
         else if (s.selectedBoxId) s.removeBox(s.selectedBoxId);
         else if (s.selectedRedactionId) s.removeRedaction(s.selectedRedactionId);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeComponentKey, blurArmed, busy, mode]);
+  });
 
   // ---- empty state ----
   if (!image) {
@@ -818,7 +895,6 @@ export function AnnotationWorkbench({
             </Button>
           </div>
         </div>
-        <AppFooter compact />
       </div>
     );
   }
@@ -832,14 +908,14 @@ export function AnnotationWorkbench({
             <DialogDescription>
               A local draft from {recovery ? new Date(recovery.savedAt).toLocaleString() : ''}{' '}
               differs from the saved annotation. Restoring replaces the current working copy;
-              discarding deletes the local copy. Nothing changes on disk until you save or submit.
+              discarding deletes the local copy. You can undo a restore.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button
               variant="ghost"
               onClick={() => {
-                void deleteBrowserDraft(image?.id ?? '', 0).catch(() => undefined);
+                void deleteBrowserDraft(image.id).catch(() => undefined);
                 setRecovery(null);
               }}
             >
@@ -848,7 +924,7 @@ export function AnnotationWorkbench({
             <Button
               variant="primary"
               onClick={() => {
-                if (recovery) store.loadDraft(recovery.draft);
+                if (recovery) store.replaceDraft(recovery.draft);
                 setRecovery(null);
               }}
             >
@@ -873,7 +949,9 @@ export function AnnotationWorkbench({
               onClick={() => {
                 if (conflictState) {
                   store.loadFromState(conflictState);
-                  setServerRevision(conflictState.saveRevision);
+                  const loaded = useAnnotationStore.getState().draft!;
+                  openedDraft.current = loaded;
+                  markStored(loaded, conflictState.saveRevision);
                 }
                 setConflictState(null);
               }}
@@ -883,7 +961,7 @@ export function AnnotationWorkbench({
             <Button
               variant="primary"
               onClick={() => {
-                if (conflictState) setServerRevision(conflictState.saveRevision);
+                if (conflictState && draft) rememberStored(draft, conflictState.saveRevision);
                 setConflictState(null);
                 store.markDraftDirty();
               }}
@@ -899,7 +977,8 @@ export function AnnotationWorkbench({
           <DialogHeader>
             <DialogTitle>Clear every object?</DialogTitle>
             <DialogDescription>
-              All {draft?.objects.length ?? 0} objects in this frame will be removed. This is a
+              All {frameObjects.length} objects{' '}
+              {isVideo ? `on frame ${frameNumber}` : 'on this image'} will be removed. This is a
               single undoable step; press Ctrl/Cmd+Z to bring them back.
             </DialogDescription>
           </DialogHeader>
@@ -910,7 +989,7 @@ export function AnnotationWorkbench({
             <Button
               variant="danger"
               onClick={() => {
-                store.clearObjects();
+                store.removeObjects(frameObjects.map((o) => o.id));
                 setConfirmClear(false);
               }}
             >
@@ -921,46 +1000,76 @@ export function AnnotationWorkbench({
       </Dialog>
       <WorkspaceTopBar workspaceId={workspaceId} name={workspaceName} active="annotate" />
       {/* Image identity strip */}
-      <div className="flex items-center justify-between border-b border-border bg-surface px-6 py-2">
-        <div className="flex items-center gap-3 text-meta-lg">
+      <div className="flex items-center justify-between gap-3 border-b border-border bg-surface px-3 py-1.5">
+        <div className="flex min-w-0 items-center gap-3 text-meta-lg">
+          <PanelToggle side="left" open={showLeft} onToggle={() => togglePanel('left')} />
+          <span className="truncate font-mono text-text">{image.filename}</span>
           <span className="font-mono text-muted">
-            #{String(image.datasetIndex).padStart(3, '0')}
+            {image.displaySize.width}×{image.displaySize.height}
           </span>
-          <span className="font-mono text-text-secondary">{image.filename}</span>
-          <span className="font-mono text-muted">
-            {image.width}×{image.height}
-          </span>
-          <StatusBadge status={image.status} />
-          <span className="text-meta text-muted">
+          <StatusBadge
+            status={
+              store.lastSavedAt &&
+              (image.status === 'PENDING' ||
+                (draft && openedDraft.current && draftDiffers(draft, openedDraft.current)))
+                ? 'IN_PROGRESS'
+                : image.status
+            }
+          />
+          <span className="whitespace-nowrap text-meta text-muted">
             {counts.annotated + counts.skipped}/{counts.total} done
           </span>
         </div>
-        <AutosaveIndicator status={store.autosave} lastSavedAt={store.lastSavedAt} />
+        <div className="flex flex-none items-center gap-3">
+          <AutosaveIndicator
+            status={store.autosave}
+            lastSavedAt={store.lastSavedAt}
+            error={store.lastError}
+          />
+          <PanelToggle side="right" open={showRight} onToggle={() => togglePanel('right')} />
+        </div>
       </div>
 
-      <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden lg:grid-cols-[minmax(240px,20%)_minmax(0,1fr)_minmax(260px,20%)]">
+      <div
+        className="grid min-h-0 flex-1 overflow-hidden"
+        style={{
+          gridTemplateColumns: `${showLeft ? 'minmax(220px, 18%) ' : ''}minmax(0, 1fr)${showRight ? ' minmax(220px, 17%)' : ''}`,
+        }}
+      >
         {/* LEFT — class/view + components */}
-        <aside className="flex flex-col gap-4 overflow-y-auto border-r border-border bg-surface p-4">
+        <aside
+          className={`${showLeft ? 'flex' : 'hidden'} flex-col gap-4 overflow-y-auto border-r border-border bg-surface p-3`}
+        >
           {/* Editor mode: the built-in component workflow and the generalized
               object workflow share the same image and persistence layer. */}
-          <div className="grid grid-cols-2 gap-1 rounded-md border border-border bg-elevated p-1">
+          <div
+            className={`grid-cols-2 gap-1 rounded-md border border-border bg-elevated p-1 ${showComponentsMode ? 'grid' : 'hidden'}`}
+          >
             <button
               type="button"
+              aria-pressed={mode === 'components'}
               onClick={() => {
                 setMode('components');
+                setBlurArmed(false);
                 store.selectObject(null);
               }}
               className={`rounded px-2 py-1 text-meta font-medium transition-colors ${
-                mode === 'components' ? 'bg-primary/15 text-primary' : 'text-muted hover:text-text'
+                mode === 'components' ? 'bg-primary/10 text-primary' : 'text-muted hover:text-text'
               }`}
             >
               Components
             </button>
             <button
               type="button"
-              onClick={() => setMode('objects')}
+              aria-pressed={mode === 'objects'}
+              onClick={() => {
+                setMode('objects');
+                setActiveComponentKey(null);
+                setBlurArmed(false);
+                store.selectBox(null);
+              }}
               className={`rounded px-2 py-1 text-meta font-medium transition-colors ${
-                mode === 'objects' ? 'bg-primary/15 text-primary' : 'text-muted hover:text-text'
+                mode === 'objects' ? 'bg-primary/10 text-primary' : 'text-muted hover:text-text'
               }`}
             >
               Objects
@@ -973,7 +1082,12 @@ export function AnnotationWorkbench({
                 <h3 className="mb-2 text-meta font-medium uppercase tracking-wide text-muted">
                   Labels
                 </h3>
-                {activeLabelId === null && (
+                {labels.length === 0 && (
+                  <p className="mb-2 text-meta text-warning">
+                    This schema has no labels yet. Add some on the Schemas page.
+                  </p>
+                )}
+                {labels.length > 0 && !activeLabel && (
                   <p className="mb-2 text-meta text-warning">Choose a label before drawing.</p>
                 )}
                 <ul className="space-y-1.5">
@@ -988,37 +1102,46 @@ export function AnnotationWorkbench({
                         <button
                           type="button"
                           onClick={() => chooseLabel(label.id)}
-                          className={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md border px-2 py-1.5 text-left transition-colors ${
+                          aria-pressed={active}
+                          title={[...(labelGroups.get(label.id) ?? []), label.name].join(' / ')}
+                          className={`min-w-0 flex-1 rounded-md border px-2 py-1.5 text-left transition-colors ${
                             active
-                              ? 'bg-primary/5 border-primary'
+                              ? 'border-primary bg-primary/5'
                               : 'border-border bg-elevated hover:border-border-strong'
                           }`}
                         >
-                          <span className="flex min-w-0 items-center gap-2">
+                          <span className="flex items-center gap-2">
                             <span
                               className="h-3 w-3 flex-none rounded-sm"
                               style={{ backgroundColor: color }}
                             />
-                            <span className="truncate text-meta-lg text-text">{label.name}</span>
-                          </span>
-                          <span className="flex flex-none items-center gap-2">
-                            {labelIndex < 9 && (
-                              <span className="font-mono text-meta text-primary">
-                                Alt{labelIndex + 1}
-                              </span>
-                            )}
+                            <span className="min-w-0 flex-1 truncate text-meta-lg text-text">
+                              {label.name}
+                            </span>
                             {count > 0 && (
                               <Badge tone="neutral" mono>
                                 {count}
                               </Badge>
                             )}
-                            <span className="font-mono text-meta text-muted">
+                            {labelIndex < 9 && (
+                              <span className="flex-none font-mono text-meta text-primary">
+                                Alt{labelIndex + 1}
+                              </span>
+                            )}
+                          </span>
+                          <span className="mt-0.5 flex items-center justify-between gap-2 pl-5 text-meta text-muted">
+                            {/* The same name can exist in several groups; say which one this is. */}
+                            <span className="truncate">
+                              {labelGroups.get(label.id)?.join(' / ')}
+                            </span>
+                            <span className="flex-none font-mono">
                               {shortGeometryTypes(label.geometryTypes)}
                             </span>
                           </span>
                         </button>
                         <button
                           type="button"
+                          aria-label={`${hiddenLabels.has(label.id) ? 'Show' : 'Hide'} all ${label.name}`}
                           title={hiddenLabels.has(label.id) ? 'Show label' : 'Hide label'}
                           onClick={() =>
                             setHiddenLabels((current) => {
@@ -1038,6 +1161,7 @@ export function AnnotationWorkbench({
                         </button>
                         <button
                           type="button"
+                          aria-label={`${lockedLabels.has(label.id) ? 'Unlock' : 'Lock'} all ${label.name}`}
                           title={lockedLabels.has(label.id) ? 'Unlock label' : 'Lock label'}
                           onClick={() =>
                             setLockedLabels((current) => {
@@ -1060,32 +1184,28 @@ export function AnnotationWorkbench({
                   })}
                 </ul>
               </div>
-              <div className="rounded-lg border border-border bg-elevated p-2.5 text-meta text-muted">
-                Tools in the canvas rail: <span className="font-mono text-text">1</span> Select ·{' '}
-                <span className="font-mono text-text">2</span> Rect ·{' '}
-                <span className="font-mono text-text">3</span> Rotated ·{' '}
-                <span className="font-mono text-text">4</span> Ellipse ·{' '}
-                <span className="font-mono text-text">5</span> Polygon ·{' '}
-                <span className="font-mono text-text">6</span> Polyline ·{' '}
-                <span className="font-mono text-text">7</span> Point ·{' '}
-                <span className="font-mono text-text">8</span> Points ·{' '}
-                <span className="font-mono text-text">9</span> Cuboid. Drag for area shapes; click
-                to place path vertices, then double-click or press Finish. Drag vertices to refine.
-              </div>
+              <p className="text-meta text-muted">
+                Pick a tool on the canvas, or press 1–9. Drag to draw an area; click to place points
+                and double-click to finish.
+              </p>
             </div>
           </div>
-          <div className={mode === 'objects' ? 'hidden' : 'space-y-3'}>
-            <div>
-              <label className="mb-1 block text-meta font-medium uppercase tracking-wide text-muted">
+          <div className={mode === 'objects' ? 'hidden' : 'grid grid-cols-[3fr_2fr] gap-2'}>
+            <div className="min-w-0">
+              <label
+                htmlFor="annotation-class"
+                className="mb-1 block text-meta font-medium uppercase tracking-wide text-muted"
+              >
                 Class
               </label>
               <select
-                className="w-full rounded-md border border-border-strong bg-elevated px-2.5 py-1.5 text-body text-text outline-none focus:border-primary"
+                id="annotation-class"
+                className="w-full rounded-md border border-border-strong bg-elevated px-2 py-1.5 text-meta-lg text-text focus:border-primary"
                 value={classKey ?? ''}
                 onChange={(e) => selectClass(e.target.value)}
               >
                 <option value="" disabled>
-                  Select class…
+                  Choose…
                 </option>
                 {classKeys.map((k) => (
                   <option key={k} value={k}>
@@ -1095,18 +1215,22 @@ export function AnnotationWorkbench({
               </select>
             </div>
 
-            <div>
-              <label className="mb-1 block text-meta font-medium uppercase tracking-wide text-muted">
+            <div className="min-w-0">
+              <label
+                htmlFor="annotation-view"
+                className="mb-1 block text-meta font-medium uppercase tracking-wide text-muted"
+              >
                 View
               </label>
               <select
-                className="w-full rounded-md border border-border-strong bg-elevated px-2.5 py-1.5 text-body text-text outline-none focus:border-primary disabled:opacity-50"
+                id="annotation-view"
+                className="w-full rounded-md border border-border-strong bg-elevated px-2 py-1.5 text-meta-lg text-text focus:border-primary disabled:opacity-50"
                 value={viewKey ?? ''}
                 disabled={!classKey}
                 onChange={(e) => selectView(e.target.value)}
               >
                 <option value="" disabled>
-                  {classKey ? 'Select view…' : 'Select a class first'}
+                  {classKey ? 'Choose…' : 'Class first'}
                 </option>
                 {viewKeys.map((k) => (
                   <option key={k} value={k}>
@@ -1120,9 +1244,94 @@ export function AnnotationWorkbench({
             </div>
           </div>
 
+          <div className={mode === 'objects' ? 'hidden' : undefined}>
+            <h3 className="mb-2 text-meta font-medium uppercase tracking-wide text-muted">
+              Components
+            </h3>
+            {components.length === 0 ? (
+              <p className="text-meta-lg text-muted">Select a class and view to list components.</p>
+            ) : (
+              <ul className="space-y-2">
+                {components.map((c, index) => {
+                  const color = colors.get(c.key);
+                  const visibility = draft?.componentVisibility[c.key] ?? defaultVisibility(c);
+                  const armed = activeComponentKey === c.key;
+                  const count = boxCountFor(c.key);
+                  return (
+                    <li
+                      key={c.key}
+                      className="rounded-lg border border-border bg-elevated p-2.5"
+                      style={armed ? { borderColor: color?.border } : undefined}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex min-w-0 items-start gap-2">
+                          <span
+                            className="mt-[3px] h-3 w-3 flex-none rounded-sm"
+                            style={{ backgroundColor: color?.border ?? '#4DA3FF' }}
+                          />
+                          <span className="text-meta-lg font-medium text-text">
+                            {c.label}
+                            <span className="ml-1.5 whitespace-nowrap text-meta font-normal text-muted">
+                              {c.box === 'none' ? 'no box' : c.box}
+                            </span>
+                          </span>
+                        </div>
+                        <div className="flex flex-none items-center gap-1.5">
+                          {count > 0 && (
+                            <Badge tone="neutral" mono>
+                              {count}
+                            </Badge>
+                          )}
+                        </div>
+                      </div>
+                      {c.hint && <p className="mt-1 text-meta text-muted">{c.hint}</p>}
+                      <div className="mt-2 flex flex-wrap gap-1">
+                        {VISIBILITIES.filter((v) => isVisibilityAllowed(c, v)).map((v) => (
+                          <button
+                            key={v}
+                            type="button"
+                            aria-pressed={visibility === v}
+                            onClick={() => store.setVisibility(c.key, v)}
+                            className={
+                              'rounded border px-2 py-0.5 text-meta transition-colors ' +
+                              (visibility === v
+                                ? 'border-primary bg-primary/10 text-primary'
+                                : 'border-border text-text-secondary hover:border-border-strong')
+                            }
+                          >
+                            {VIS_LABEL[v]}
+                          </button>
+                        ))}
+                      </div>
+                      {c.box !== 'none' && (
+                        <Button
+                          size="sm"
+                          variant={armed ? 'primary' : 'secondary'}
+                          className="mt-2 w-full"
+                          onClick={() => armDraw(c.key)}
+                          title={index < 9 ? `Press ${index + 1}` : undefined}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          {armed ? 'Cancel drawing' : 'Draw box'}
+                          {index < 9 && (
+                            <kbd aria-hidden className="ml-auto font-mono text-meta opacity-70">
+                              {index + 1}
+                            </kbd>
+                          )}
+                        </Button>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+
           {/* Face mosaic (privacy) — independent of the class/view ontology, so it
               lives in its own card and its circles survive class/view changes. */}
-          <div className="rounded-lg border border-border bg-elevated p-2.5">
+          <div
+            className={`rounded-lg border border-border bg-elevated p-2.5 ${isVideo ? 'hidden' : ''}`}
+          >
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
                 <span className="h-3 w-3 flex-none rounded-full bg-warning" />
@@ -1135,8 +1344,7 @@ export function AnnotationWorkbench({
               )}
             </div>
             <p className="mt-1 text-meta text-muted">
-              Pixelate human faces for privacy — a hard mosaic that cannot be reversed. Baked into
-              every exported copy; your source images are never modified.
+              Hides faces in every exported copy. Your source photos never change.
             </p>
             <Button
               size="sm"
@@ -1145,15 +1353,19 @@ export function AnnotationWorkbench({
               onClick={armBlur}
             >
               <ScanFace className="h-3.5 w-3.5" />
-              {blurArmed ? 'Placing mosaic… (click to stop)' : 'Mosaic a face'}
+              {blurArmed ? 'Stop placing' : 'Mosaic a face'}
             </Button>
           </div>
 
           <details className="rounded-lg border border-border bg-elevated p-2.5">
             <summary className="cursor-pointer text-meta-lg font-medium text-text">
-              Image Metadata · original file
+              Photo details
             </summary>
             <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-meta">
+              <dt className="text-muted">Export no.</dt>
+              <dd className="font-mono text-text-secondary">
+                {String(image.datasetIndex).padStart(3, '0')}
+              </dd>
               <dt className="text-muted">Filename</dt>
               <dd className="break-all font-mono text-text-secondary">{image.filename}</dd>
               <dt className="text-muted">Format</dt>
@@ -1211,108 +1423,26 @@ export function AnnotationWorkbench({
               </dd>
             </dl>
           </details>
-
-          <div className="flex-1">
-            <h3 className="mb-2 text-meta font-medium uppercase tracking-wide text-muted">
-              Components
-            </h3>
-            {components.length === 0 ? (
-              <p className="text-meta-lg text-muted">Select a class and view to list components.</p>
-            ) : (
-              <ul className="space-y-2">
-                {components.map((c) => {
-                  const color = colors.get(c.key);
-                  const visibility = draft?.componentVisibility[c.key] ?? defaultVisibility(c);
-                  const armed = activeComponentKey === c.key;
-                  const count = boxCountFor(c.key);
-                  return (
-                    <li
-                      key={c.key}
-                      className="rounded-lg border border-border bg-elevated p-2.5"
-                      style={armed ? { borderColor: color?.border } : undefined}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span
-                            className="h-3 w-3 flex-none rounded-sm"
-                            style={{ backgroundColor: color?.border ?? '#4DA3FF' }}
-                          />
-                          <span className="truncate text-meta-lg font-medium text-text">
-                            {c.label}
-                          </span>
-                        </div>
-                        <div className="flex flex-none items-center gap-1.5">
-                          {count > 0 && (
-                            <Badge tone="neutral" mono>
-                              {count}
-                            </Badge>
-                          )}
-                          <Badge
-                            tone={
-                              c.box === 'required'
-                                ? 'primary'
-                                : c.box === 'optional'
-                                  ? 'muted'
-                                  : 'neutral'
-                            }
-                            mono
-                          >
-                            {c.box}
-                          </Badge>
-                        </div>
-                      </div>
-                      {c.hint && <p className="mt-1 text-meta text-muted">{c.hint}</p>}
-                      <div className="mt-2 flex flex-wrap gap-1">
-                        {VISIBILITIES.filter((v) => isVisibilityAllowed(c, v)).map((v) => (
-                          <button
-                            key={v}
-                            type="button"
-                            onClick={() => store.setVisibility(c.key, v)}
-                            className={
-                              'rounded border px-2 py-0.5 text-meta transition-colors ' +
-                              (visibility === v
-                                ? 'bg-primary/10 border-primary text-primary'
-                                : 'border-border text-text-secondary hover:border-border-strong')
-                            }
-                          >
-                            {VIS_LABEL[v]}
-                          </button>
-                        ))}
-                      </div>
-                      {c.box !== 'none' && (
-                        <Button
-                          size="sm"
-                          variant={armed ? 'primary' : 'secondary'}
-                          className="mt-2 w-full"
-                          onClick={() => armDraw(c.key)}
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                          {armed ? 'Drawing… (click to cancel)' : 'Draw box'}
-                        </Button>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
         </aside>
 
         {/* CENTER — canvas */}
         <section className="relative min-h-0 bg-bg">
-          {mode === 'objects' ? (
+          {mode === 'objects' && !blurArmed ? (
             <>
               <ObjectCanvas
-                ref={objectCanvasRef}
+                key={image.id}
+                ref={canvasRef}
                 adjustments={adjustments}
                 imageUrl={
                   isVideo
                     ? `/api/media/${image.id}/frame?n=${frameNumber}`
                     : `/api/image/${image.id}`
                 }
-                naturalWidth={image.width}
-                naturalHeight={image.height}
+                naturalWidth={image.displaySize.width}
+                naturalHeight={image.displaySize.height}
                 objects={canvasObjects}
+                redactions={draft?.redactions ?? []}
+                activeColor={(activeLabelId && labelColors.get(activeLabelId)?.border) || null}
                 selectedId={store.selectedObjectId}
                 selectedIds={store.selectedObjectIds}
                 tool={objectTool}
@@ -1320,84 +1450,37 @@ export function AnnotationWorkbench({
                 activeLabelId={activeLabelId}
                 finishToken={finishToken}
                 onAddObject={addObject}
-                onUpdateGeometry={(id, geometry) => {
-                  const source = interpolatedObjects.find((o) => o.id === id);
-                  if (source) {
-                    // Editing an interpolated frame promotes it to a real keyframe.
-                    store.addObjects([
-                      { ...source, id: `kf_${Date.now().toString(36)}`, geometry, frameNumber },
-                    ]);
-                    return;
-                  }
-                  store.updateObjectGeometry(id, geometry);
-                }}
-                onUpdateVertex={(id, index, point) => {
-                  const current = [...(draft?.objects ?? []), ...interpolatedObjects].find(
-                    (o) => o.id === id,
-                  );
-                  if (!current) return;
-                  const g = current.geometry;
-                  if (
-                    g.kind === 'polygon' ||
-                    g.kind === 'polyline' ||
-                    g.kind === 'points' ||
-                    g.kind === 'cuboid'
-                  ) {
-                    const next = {
-                      ...g,
-                      points: g.points.map((p, i) => (i === index ? point : p)),
-                    };
-                    if (id.startsWith('interpolated_')) {
-                      store.addObjects([
-                        {
-                          ...current,
-                          id: `kf_${Date.now().toString(36)}`,
-                          geometry: next,
-                          frameNumber,
-                        },
-                      ]);
-                    } else {
-                      store.updateObjectGeometry(id, next);
-                    }
-                  }
-                }}
-                onSelect={(id) => store.selectObject(id)}
+                onUpdateGeometry={(id, geometry) => editGeometry(id, () => geometry)}
+                onUpdateVertex={(id, index, point) =>
+                  editGeometry(id, (g) => setGeometryPoint(g, index, point))
+                }
+                onSelect={(id, additive) =>
+                  id && additive ? store.toggleObjectSelection(id) : store.selectObject(id)
+                }
                 onSelectObjects={(ids) => store.selectObjects(ids)}
-                onInsertVertex={(id, index, point) => {
-                  const current = [...(draft?.objects ?? []), ...interpolatedObjects].find(
-                    (o) => o.id === id,
-                  );
-                  if (!current) return;
-                  const next = insertGeometryPoint(current.geometry, index, point);
-                  if (id.startsWith('interpolated_')) {
-                    store.addObjects([
-                      {
-                        ...current,
-                        id: `kf_${Date.now().toString(36)}`,
-                        geometry: next,
-                        frameNumber,
-                      },
-                    ]);
-                  } else store.updateObjectGeometry(id, next);
-                }}
-                onDeleteVertex={(id, index) => {
-                  const current = (draft?.objects ?? []).find((o) => o.id === id);
-                  if (!current) return;
-                  const next = removeGeometryPoint(current.geometry, index);
-                  if (next !== current.geometry) store.updateObjectGeometry(id, next);
-                }}
-                onRenameObject={(id, name) => store.updateObject(id, { labelName: name })}
+                onInsertVertex={(id, index, point) =>
+                  editGeometry(id, (g) => insertGeometryPoint(g, index, point))
+                }
+                onDeleteVertex={(id, index) =>
+                  editGeometry(id, (g) => removeGeometryPoint(g, index))
+                }
                 onImageError={handleFrameError}
               />
-              <div className="bg-elevated/95 absolute left-2 top-2 flex flex-col gap-1 rounded-md border border-border-strong p-1 shadow">
+              <div className="absolute left-2 top-2 flex flex-col gap-1 rounded-md border border-border-strong bg-elevated/95 p-1 shadow">
                 {OBJECT_TOOLS.map(({ key, icon: Icon, label, short }, i) => (
                   <button
                     key={key}
                     type="button"
                     onClick={() => chooseTool(key)}
-                    title={`${label} — press ${i + 1}`}
+                    disabled={!toolAllowed(key)}
+                    aria-pressed={objectTool === key}
+                    title={
+                      toolAllowed(key)
+                        ? `${label} — press ${i + 1}`
+                        : `${activeLabel?.name} cannot be drawn as a ${label.toLowerCase()}`
+                    }
                     aria-label={label}
-                    className={`flex w-14 flex-col items-center gap-0.5 rounded px-1 py-1.5 transition-colors ${
+                    className={`flex w-14 flex-col items-center gap-0.5 rounded px-1 py-1.5 transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
                       objectTool === key
                         ? 'bg-primary/20 text-primary'
                         : 'text-muted hover:bg-elevated hover:text-text'
@@ -1415,7 +1498,7 @@ export function AnnotationWorkbench({
                     setRectangleMethod((m) => (m === 'two-point' ? 'four-point' : 'two-point'))
                   }
                   title="Toggle 2-point drag / 4-point rectangle"
-                  className={`bg-elevated/95 absolute left-14 top-2 rounded-md border px-2 py-1 text-meta shadow ${
+                  className={`absolute left-20 top-2 rounded-md border bg-elevated/95 px-2 py-1 text-meta shadow ${
                     rectangleMethod === 'four-point'
                       ? 'border-primary text-primary'
                       : 'border-border-strong text-text-secondary'
@@ -1424,42 +1507,8 @@ export function AnnotationWorkbench({
                   {rectangleMethod === 'four-point' ? '4 pt' : '2 pt'}
                 </button>
               )}
-              <div className="bg-elevated/95 absolute right-2 top-12 flex flex-col gap-1 rounded-md border border-border-strong p-1 shadow">
-                <button
-                  type="button"
-                  title="Zoom in"
-                  onClick={() => objectCanvasRef.current?.zoomIn()}
-                  className="rounded px-2 py-1 text-meta text-text-secondary hover:text-text"
-                >
-                  +
-                </button>
-                <button
-                  type="button"
-                  title="Zoom out"
-                  onClick={() => objectCanvasRef.current?.zoomOut()}
-                  className="rounded px-2 py-1 text-meta text-text-secondary hover:text-text"
-                >
-                  −
-                </button>
-                <button
-                  type="button"
-                  title="Fit to screen"
-                  onClick={() => objectCanvasRef.current?.fit()}
-                  className="rounded px-2 py-1 text-meta text-text-secondary hover:text-text"
-                >
-                  Fit
-                </button>
-                <button
-                  type="button"
-                  title="Display adjustments"
-                  onClick={() => setAdjustOpen((v) => !v)}
-                  className="rounded px-2 py-1 text-meta text-text-secondary hover:text-text"
-                >
-                  Adj
-                </button>
-              </div>
               {adjustOpen && (
-                <div className="bg-elevated/95 absolute right-12 top-12 w-48 space-y-2 rounded-md border border-border-strong p-2 text-meta shadow">
+                <div className="absolute right-14 top-12 z-10 w-48 space-y-2 rounded-md border border-border-strong bg-elevated/95 p-2 text-meta shadow">
                   {(
                     [
                       ['brightness', 'Brightness', -0.5, 0.5],
@@ -1498,13 +1547,13 @@ export function AnnotationWorkbench({
                 <button
                   type="button"
                   onClick={() => setFinishToken((t) => t + 1)}
-                  className="bg-elevated/95 absolute right-2 top-2 rounded-md border border-primary px-3 py-1 text-meta font-medium text-primary shadow"
+                  className="absolute right-14 top-3 rounded-md border border-primary bg-elevated/95 px-3 py-1 text-meta font-medium text-primary shadow"
                 >
                   Finish shape
                 </button>
               )}
               {isVideo && (
-                <div className="bg-elevated/95 absolute bottom-10 left-1/2 w-[min(90%,640px)] -translate-x-1/2 rounded-md border border-border-strong px-3 py-2 shadow">
+                <div className="absolute bottom-10 left-1/2 w-[min(90%,640px)] -translate-x-1/2 rounded-md border border-border-strong bg-elevated/95 px-3 py-2 shadow">
                   <div className="relative mb-1 h-3">
                     {keyframeFrames.map((frame) => {
                       const max = Math.max(1, (image.frameCount ?? 1) - 1);
@@ -1563,26 +1612,14 @@ export function AnnotationWorkbench({
                     <button
                       type="button"
                       onClick={() => {
-                        const source = (draft?.objects ?? []).find(
+                        const base = [...(draft?.objects ?? []), ...interpolatedObjects].find(
                           (o) => o.id === store.selectedObjectId,
                         );
-                        const interpolated = interpolatedObjects.find(
-                          (o) => o.id === store.selectedObjectId,
-                        );
-                        const base = source ?? interpolated;
-                        if (!base) return;
-                        store.addObjects([
-                          {
-                            ...base,
-                            id: `kf_${Date.now().toString(36)}`,
-                            frameNumber,
-                            trackId: base.trackId ?? `track_${Date.now().toString(36)}`,
-                          },
-                        ]);
+                        if (base) store.addKeyframe(base, frameNumber);
                       }}
                       disabled={!store.selectedObjectId}
                       title="Add a keyframe for the selected object at this frame"
-                      className="hover:bg-primary/10 rounded border border-primary px-2 py-1 text-meta text-primary"
+                      className="rounded border border-primary px-2 py-1 text-meta text-primary hover:bg-primary/10"
                     >
                       Keyframe
                     </button>
@@ -1604,12 +1641,7 @@ export function AnnotationWorkbench({
                   </div>
                 </div>
               )}
-              {frameError && (
-                <div className="border-error/40 bg-error/10 absolute bottom-32 left-1/2 -translate-x-1/2 rounded-md border px-3 py-1 text-meta text-error">
-                  {frameError}
-                </div>
-              )}
-              <div className="bg-elevated/95 pointer-events-none absolute bottom-2 left-1/2 -translate-x-1/2 rounded-md border border-border px-3 py-1 text-meta text-muted">
+              <div className="pointer-events-none absolute bottom-2 left-1/2 -translate-x-1/2 rounded-md border border-border bg-elevated/95 px-3 py-1 text-meta text-muted">
                 {objectTool === 'select'
                   ? 'Select · drag to move · handles to resize · vertices to refine'
                   : `${OBJECT_TOOLS.find((t) => t.key === objectTool)?.label ?? objectTool} · ${
@@ -1619,10 +1651,13 @@ export function AnnotationWorkbench({
             </>
           ) : (
             <AnnotationCanvas
+              key={image.id}
+              ref={canvasRef}
+              onImageError={handleFrameError}
               imageUrl={`/api/image/${image.id}`}
-              naturalWidth={image.width}
-              naturalHeight={image.height}
-              boxes={canvasBoxes}
+              naturalWidth={image.displaySize.width}
+              naturalHeight={image.displaySize.height}
+              boxes={mode === 'components' ? canvasBoxes : []}
               selectedBoxId={store.selectedBoxId}
               activeComponentKey={activeComponentKey}
               activeColor={activeColor}
@@ -1649,8 +1684,48 @@ export function AnnotationWorkbench({
               onSelectRedaction={(id) => store.selectRedaction(id)}
             />
           )}
+          <div className="absolute right-2 top-3 flex flex-col gap-1 rounded-md border border-border-strong bg-elevated/95 p-1 shadow">
+            {(
+              [
+                ['Zoom in', '+', ZoomIn, 'zoomIn'],
+                ['Zoom out', '−', ZoomOut, 'zoomOut'],
+                ['Fit to screen', 'F', Maximize, 'fit'],
+              ] as const
+            ).map(([label, shortcut, Icon, action]) => (
+              <button
+                key={action}
+                type="button"
+                title={`${label} (${shortcut})`}
+                aria-label={label}
+                onClick={() => canvasRef.current?.[action]()}
+                className={RAIL_BUTTON}
+              >
+                <Icon className="h-4 w-4" />
+              </button>
+            ))}
+            {mode === 'objects' && !blurArmed && (
+              <button
+                type="button"
+                title="Display adjustments"
+                aria-label="Display adjustments"
+                aria-expanded={adjustOpen}
+                onClick={() => setAdjustOpen((v) => !v)}
+                className={RAIL_BUTTON}
+              >
+                <SlidersHorizontal className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+          {frameError && (
+            <div
+              role="alert"
+              className="absolute bottom-32 left-1/2 -translate-x-1/2 rounded-md border border-error/40 bg-error/10 px-3 py-1 text-meta text-error"
+            >
+              {frameError}
+            </div>
+          )}
           {mode === 'components' && activeComponentKey && (
-            <div className="bg-elevated/95 pointer-events-none absolute left-1/2 top-3 -translate-x-1/2 rounded-md border border-border-strong px-3 py-1 text-meta-lg text-text-secondary shadow">
+            <div className="pointer-events-none absolute left-1/2 top-3 -translate-x-1/2 rounded-md border border-border-strong bg-elevated/95 px-3 py-1 text-meta-lg text-text-secondary shadow">
               Drawing:{' '}
               <span className="font-medium text-text">
                 {components.find((c) => c.key === activeComponentKey)?.label ?? activeComponentKey}
@@ -1658,21 +1733,22 @@ export function AnnotationWorkbench({
               — drag on the image · Esc to cancel
             </div>
           )}
-          {mode === 'components' && blurArmed && (
-            <div className="bg-elevated/95 border-warning/60 pointer-events-none absolute left-1/2 top-3 -translate-x-1/2 rounded-md border px-3 py-1 text-meta-lg text-text-secondary shadow">
+          {blurArmed && (
+            <div className="pointer-events-none absolute left-1/2 top-3 -translate-x-1/2 rounded-md border border-warning/60 bg-elevated/95 px-3 py-1 text-meta-lg text-text-secondary shadow">
               Face mosaic — click a face and drag outward to size the circle · Esc when done
             </div>
           )}
         </section>
 
         {/* RIGHT — boxes + validation */}
-        <aside className="flex flex-col gap-4 overflow-y-auto border-l border-border bg-surface p-4">
-          {/* PLACEHOLDER_RIGHT */}
+        <aside
+          className={`${showRight ? 'flex' : 'hidden'} flex-col gap-4 overflow-y-auto border-l border-border bg-surface p-3`}
+        >
           {mode === 'objects' && (
             <>
               <div>
-                <div className="mb-2 flex items-center justify-between">
-                  <h3 className="text-meta font-medium uppercase tracking-wide text-muted">
+                <div className="mb-2 flex flex-wrap items-center justify-between">
+                  <h3 className="whitespace-nowrap text-meta font-medium uppercase tracking-wide text-muted">
                     Objects ({draft?.objects.length ?? 0})
                   </h3>
                   <div className="flex items-center gap-1">
@@ -1691,7 +1767,7 @@ export function AnnotationWorkbench({
                       size="sm"
                       variant="ghost"
                       onClick={() => importInputRef.current?.click()}
-                      title="Import YOLO / COCO / VOC / native project objects"
+                      title="Import YOLO / COCO / VOC / CVAT / native project objects"
                     >
                       <Upload className="h-3.5 w-3.5" />
                       Import
@@ -1700,7 +1776,7 @@ export function AnnotationWorkbench({
                       size="sm"
                       variant="ghost"
                       onClick={() => setConfirmClear(true)}
-                      disabled={(draft?.objects.length ?? 0) === 0}
+                      disabled={frameObjects.length === 0}
                       title="Remove every object in this frame (one undo step)"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -1712,6 +1788,7 @@ export function AnnotationWorkbench({
                 {(draft?.objects.length ?? 0) > 0 && (
                   <input
                     className="mb-2 w-full rounded-md border border-border-strong bg-elevated px-2 py-1 text-meta text-text"
+                    aria-label="Filter objects"
                     placeholder="Filter by label, geometry or track…"
                     value={objectFilter}
                     onChange={(e) => setObjectFilter(e.target.value)}
@@ -1737,84 +1814,70 @@ export function AnnotationWorkbench({
                       .map((obj, i) => {
                         const color = labelColors.get(obj.labelId)?.border ?? '#4DA3FF';
                         const selected = store.selectedObjectId === obj.id;
+                        const highlighted = store.selectedObjectIds.includes(obj.id);
                         return (
                           <li
                             key={obj.id}
                             className={`rounded-md border px-2 py-1.5 ${
-                              selected ? 'bg-primary/5 border-primary' : 'border-border bg-elevated'
+                              highlighted
+                                ? 'border-primary bg-primary/5'
+                                : 'border-border bg-elevated'
                             }`}
                           >
                             <div className="flex items-center justify-between gap-2">
                               <button
                                 type="button"
-                                onClick={() => store.selectObject(selected ? null : obj.id)}
+                                onClick={() => {
+                                  if (isVideo) setFrameNumber(obj.frameNumber);
+                                  store.selectObject(selected ? null : obj.id);
+                                }}
                                 className="flex min-w-0 items-center gap-2 text-left"
                               >
                                 <span
                                   className="h-3 w-3 flex-none rounded-sm"
                                   style={{ backgroundColor: color }}
                                 />
-                                <span className="truncate text-meta-lg text-text">
-                                  #{i + 1} {obj.labelName}
-                                </span>
-                                <span className="font-mono text-meta text-muted">
-                                  {obj.geometry.kind}
+                                <span className="min-w-0">
+                                  <span className="block truncate text-meta-lg text-text">
+                                    #{i + 1} {obj.labelName}
+                                  </span>
+                                  <span className="block truncate font-mono text-meta text-muted">
+                                    {obj.geometry.kind.replace('_', ' ')}
+                                    {isVideo ? ` · f${obj.frameNumber}` : ''}
+                                  </span>
                                 </span>
                               </button>
                               <div className="flex flex-none items-center gap-0.5">
-                                <button
-                                  type="button"
-                                  aria-label="Bring to front"
-                                  onClick={() => store.moveObjectZOrder(obj.id, 'front')}
-                                  className="rounded p-1 text-muted hover:text-text"
-                                >
-                                  <ChevronLast className="h-3.5 w-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  aria-label="Bring forward"
-                                  onClick={() => store.moveObjectZOrder(obj.id, 'forward')}
-                                  className="rounded p-1 text-muted hover:text-text"
-                                >
-                                  <ChevronUp className="h-3.5 w-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  aria-label="Send backward"
-                                  onClick={() => store.moveObjectZOrder(obj.id, 'backward')}
-                                  className="rounded p-1 text-muted hover:text-text"
-                                >
-                                  <ChevronDown className="h-3.5 w-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  aria-label="Send to back"
-                                  onClick={() => store.moveObjectZOrder(obj.id, 'back')}
-                                  className="rounded p-1 text-muted hover:text-text"
-                                >
-                                  <ChevronFirst className="h-3.5 w-3.5" />
-                                </button>
                                 <button
                                   type="button"
                                   aria-label={obj.visible ? 'Hide object' : 'Show object'}
                                   onClick={() => store.setObjectVisibility(obj.id, !obj.visible)}
                                   className={`rounded p-1 ${obj.visible ? 'text-muted' : 'text-warning'}`}
                                 >
-                                  <Eye className="h-3.5 w-3.5" />
+                                  {obj.visible ? (
+                                    <Eye className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <EyeOff className="h-3.5 w-3.5" />
+                                  )}
                                 </button>
                                 <button
                                   type="button"
                                   aria-label={obj.locked ? 'Unlock object' : 'Lock object'}
                                   onClick={() => store.setObjectLock(obj.id, !obj.locked)}
-                                  className={`rounded p-1 ${obj.locked ? 'text-error' : 'text-muted'}`}
+                                  className={`rounded p-1 ${obj.locked ? 'text-warning' : 'text-muted'}`}
                                 >
-                                  <Lock className="h-3.5 w-3.5" />
+                                  {obj.locked ? (
+                                    <Lock className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <LockOpen className="h-3.5 w-3.5" />
+                                  )}
                                 </button>
                                 <button
                                   type="button"
                                   aria-label="Delete object"
-                                  onClick={() => store.removeObject(obj.id)}
-                                  className="rounded p-1 text-muted hover:text-error"
+                                  disabled={isLocked(obj)}
+                                  onClick={() => store.removeObjects([obj.id])}
+                                  className="rounded p-1 text-muted hover:text-error disabled:cursor-not-allowed disabled:opacity-40"
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />
                                 </button>
@@ -1822,6 +1885,50 @@ export function AnnotationWorkbench({
                             </div>
                             {selected && (
                               <div className="mt-2 space-y-2 border-t border-border pt-2">
+                                <div className="flex items-center gap-0.5 text-meta text-muted">
+                                  <span className="mr-auto">Stacking order</span>
+                                  <button
+                                    type="button"
+                                    aria-label="Bring to front"
+                                    onClick={() => store.moveObjectZOrder(obj.id, 'front')}
+                                    className="rounded p-1 text-muted hover:text-text"
+                                  >
+                                    <ChevronLast className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label="Bring forward"
+                                    onClick={() => store.moveObjectZOrder(obj.id, 'forward')}
+                                    className="rounded p-1 text-muted hover:text-text"
+                                  >
+                                    <ChevronUp className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label="Send backward"
+                                    onClick={() => store.moveObjectZOrder(obj.id, 'backward')}
+                                    className="rounded p-1 text-muted hover:text-text"
+                                  >
+                                    <ChevronDown className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label="Send to back"
+                                    onClick={() => store.moveObjectZOrder(obj.id, 'back')}
+                                    className="rounded p-1 text-muted hover:text-text"
+                                  >
+                                    <ChevronFirst className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                                <label className="flex items-center gap-2 text-meta text-text-secondary">
+                                  <span className="w-16 flex-none text-muted">Name</span>
+                                  <CommitInput
+                                    value={obj.labelName}
+                                    onCommit={(name) => {
+                                      if (name) store.updateObject(obj.id, { labelName: name });
+                                    }}
+                                  />
+                                </label>
                                 <label className="flex items-center gap-2 text-meta text-text-secondary">
                                   <input
                                     type="checkbox"
@@ -1842,92 +1949,27 @@ export function AnnotationWorkbench({
                                 </label>
                                 <label className="flex items-center gap-2 text-meta text-text-secondary">
                                   <span className="w-16 flex-none text-muted">Track ID</span>
-                                  <input
-                                    className="min-w-0 flex-1 rounded border border-border-strong bg-bg px-2 py-1 font-mono text-meta text-text"
+                                  <CommitInput
                                     value={obj.trackId ?? ''}
                                     placeholder="none"
-                                    onChange={(e) =>
-                                      store.updateObject(obj.id, {
-                                        trackId: e.target.value || null,
-                                      })
+                                    onCommit={(id) =>
+                                      store.updateObject(obj.id, { trackId: id || null })
                                     }
                                   />
                                 </label>
-                                {(labels.find((l) => l.id === obj.labelId)?.attributes ?? []).map(
-                                  (def) => (
-                                    <label
-                                      key={def.id}
-                                      className="flex items-center gap-2 text-meta text-text-secondary"
-                                    >
-                                      <span
-                                        className="w-16 flex-none truncate text-muted"
-                                        title={def.label}
-                                      >
-                                        {def.label}
-                                      </span>
-                                      {def.type === 'boolean' ? (
-                                        <input
-                                          type="checkbox"
-                                          checked={obj.attributes[def.key] === true}
-                                          disabled={def.mutable === false}
-                                          onChange={(e) =>
-                                            store.setObjectAttribute(
-                                              obj.id,
-                                              def.key,
-                                              e.target.checked,
-                                            )
-                                          }
-                                        />
-                                      ) : def.type === 'enum' ||
-                                        def.type === 'single_choice' ||
-                                        def.type === 'multi_choice' ? (
-                                        <select
-                                          className="min-w-0 flex-1 rounded border border-border-strong bg-bg px-2 py-1 text-meta text-text"
-                                          disabled={def.mutable === false}
-                                          value={(() => {
-                                            const v = obj.attributes[def.key];
-                                            if (Array.isArray(v)) return v[0] ?? '';
-                                            return v === null || v === undefined ? '' : String(v);
-                                          })()}
-                                          onChange={(e) =>
-                                            store.setObjectAttribute(
-                                              obj.id,
-                                              def.key,
-                                              def.type === 'multi_choice'
-                                                ? [e.target.value]
-                                                : e.target.value,
-                                            )
-                                          }
-                                        >
-                                          <option value="">—</option>
-                                          {(def.options ?? []).map((o) => (
-                                            <option key={o.value} value={o.value}>
-                                              {o.label ?? o.value}
-                                            </option>
-                                          ))}
-                                        </select>
-                                      ) : (
-                                        <input
-                                          className="min-w-0 flex-1 rounded border border-border-strong bg-bg px-2 py-1 text-meta text-text"
-                                          disabled={def.mutable === false}
-                                          type={
-                                            def.type === 'integer' || def.type === 'decimal'
-                                              ? 'number'
-                                              : 'text'
-                                          }
-                                          value={String(obj.attributes[def.key] ?? '')}
-                                          onChange={(e) => {
-                                            const raw: AttributeValue =
-                                              def.type === 'integer' || def.type === 'decimal'
-                                                ? Number(e.target.value)
-                                                : e.target.value;
-                                            store.setObjectAttribute(obj.id, def.key, raw);
-                                          }}
-                                        />
-                                      )}
-                                    </label>
-                                  ),
-                                )}
+                                {(
+                                  knownLabels.find((l) => l.id === obj.labelId)?.attributes ?? []
+                                ).map((def) => (
+                                  <AttributeField
+                                    key={def.id}
+                                    def={def}
+                                    value={obj.attributes[def.key] ?? null}
+                                    disabled={attributeLocked(obj.id, def)}
+                                    onChange={(value) =>
+                                      store.setObjectAttribute(obj.id, def.key, value)
+                                    }
+                                  />
+                                ))}
                               </div>
                             )}
                           </li>
@@ -1947,45 +1989,28 @@ export function AnnotationWorkbench({
                         key={track.id}
                         className="flex items-center justify-between gap-2 rounded-md border border-border bg-elevated px-2 py-1.5"
                       >
-                        <button
-                          type="button"
-                          onClick={() =>
-                            store.selectObjects(
-                              (draft?.objects ?? [])
-                                .filter((o) => o.trackId === track.id)
-                                .map((o) => o.id),
-                            )
-                          }
-                          className="min-w-0 truncate text-left font-mono text-meta text-text-secondary"
-                        >
-                          {track.id} · {track.count} frames · {track.labelName}
-                        </button>
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <CommitInput
+                            aria-label="Track ID"
+                            value={track.id}
+                            onCommit={(id) => {
+                              if (id) store.updateObjects(track.objectIds, { trackId: id });
+                            }}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => store.selectObjects(track.objectIds)}
+                            className="block w-full truncate text-left text-meta text-text-secondary hover:text-text"
+                          >
+                            {track.objectIds.length} keyframes · {track.labelName}
+                          </button>
+                        </div>
                         <div className="flex flex-none gap-1">
                           <button
                             type="button"
-                            title="Rename track"
-                            onClick={() => {
-                              const next = window.prompt('Track id', track.id);
-                              if (!next?.trim() || next.trim() === track.id) return;
-                              for (const o of draft?.objects ?? []) {
-                                if (o.trackId === track.id) {
-                                  store.updateObject(o.id, { trackId: next.trim() });
-                                }
-                              }
-                            }}
-                            className="rounded p-1 text-meta text-muted hover:text-text"
-                          >
-                            ✎
-                          </button>
-                          <button
-                            type="button"
                             title="Remove track from all objects"
-                            onClick={() => {
-                              for (const o of draft?.objects ?? []) {
-                                if (o.trackId === track.id)
-                                  store.updateObject(o.id, { trackId: null });
-                              }
-                            }}
+                            aria-label={`Unlink track ${track.id}`}
+                            onClick={() => store.updateObjects(track.objectIds, { trackId: null })}
                             className="rounded p-1 text-muted hover:text-error"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -1999,6 +2024,7 @@ export function AnnotationWorkbench({
               <div>
                 <button
                   type="button"
+                  aria-expanded={showHistory}
                   onClick={() => setShowHistory((v) => !v)}
                   className="mb-2 flex w-full items-center justify-between text-meta font-medium uppercase tracking-wide text-muted"
                 >
@@ -2036,14 +2062,13 @@ export function AnnotationWorkbench({
                   </ul>
                 )}
               </div>
-              <div className="rounded-md border border-border bg-elevated p-2.5 text-meta text-muted">
-                Submit writes VOC, COCO, YOLO, CVAT XML and a native lossless project entry for
-                these objects. Shapes a format cannot represent are converted to boxes and reported
-                in the format writer; the native project keeps the original geometry.
+              <div className="text-meta text-muted">
+                Submit writes VOC, COCO, YOLO and CVAT files, plus a project file that keeps every
+                shape exactly. A format that cannot hold a shape gets its box instead.
               </div>
             </>
           )}
-          <div>
+          <div className={mode === 'objects' ? 'hidden' : undefined}>
             <h3 className="mb-2 text-meta font-medium uppercase tracking-wide text-muted">
               Boxes ({draft?.boxes.length ?? 0})
             </h3>
@@ -2062,7 +2087,7 @@ export function AnnotationWorkbench({
                       key={b.id}
                       className={
                         'flex items-center justify-between gap-2 rounded-md border px-2 py-1.5 ' +
-                        (selected ? 'bg-primary/5 border-primary' : 'border-border bg-elevated')
+                        (selected ? 'border-primary bg-primary/5' : 'border-border bg-elevated')
                       }
                     >
                       <button
@@ -2082,7 +2107,7 @@ export function AnnotationWorkbench({
                         type="button"
                         aria-label="Delete box"
                         onClick={() => store.removeBox(b.id)}
-                        className="hover:bg-error/10 flex-none rounded p-1 text-muted transition-colors hover:text-error"
+                        className="flex-none rounded p-1 text-muted transition-colors hover:bg-error/10 hover:text-error"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -2095,66 +2120,59 @@ export function AnnotationWorkbench({
 
           {/* Face-mosaic circles: privacy regions, not ontology objects. Each row
               selects its circle, resizes it (slider), or removes it. */}
-          <div>
+          <div className={draft?.redactions.length ? undefined : 'hidden'}>
             <h3 className="mb-2 text-meta font-medium uppercase tracking-wide text-muted">
               Face mosaic ({draft?.redactions.length ?? 0})
             </h3>
-            {(draft?.redactions.length ?? 0) === 0 ? (
-              <p className="text-meta-lg text-muted">
-                No faces masked. Use “Mosaic a face” on the left, then drag outward from the center
-                of a face.
-              </p>
-            ) : (
-              <ul className="space-y-1.5">
-                {(draft?.redactions ?? []).map((c, i) => {
-                  const selected = store.selectedRedactionId === c.id;
-                  return (
-                    <li
-                      key={c.id}
-                      className={
-                        'rounded-md border px-2 py-1.5 ' +
-                        (selected ? 'bg-warning/5 border-warning' : 'border-border bg-elevated')
-                      }
-                    >
-                      <div className="flex items-center justify-between gap-2">
+            <ul className="space-y-1.5">
+              {(draft?.redactions ?? []).map((c, i) => {
+                const selected = store.selectedRedactionId === c.id;
+                return (
+                  <li
+                    key={c.id}
+                    className={
+                      'rounded-md border px-2 py-1.5 ' +
+                      (selected ? 'border-warning bg-warning/5' : 'border-border bg-elevated')
+                    }
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => store.selectRedaction(selected ? null : c.id)}
+                        className="flex min-w-0 items-center gap-2 text-left"
+                      >
+                        <span className="h-3 w-3 flex-none rounded-full bg-warning" />
+                        <span className="truncate text-meta-lg text-text">Face {i + 1}</span>
+                      </button>
+                      <div className="flex flex-none items-center gap-1.5">
+                        <span className="font-mono text-meta tabular-nums text-muted">
+                          ⌀{Math.round(c.r * 200)}%
+                        </span>
                         <button
                           type="button"
-                          onClick={() => store.selectRedaction(selected ? null : c.id)}
-                          className="flex min-w-0 items-center gap-2 text-left"
+                          aria-label="Remove face mosaic"
+                          onClick={() => store.removeRedaction(c.id)}
+                          className="rounded p-1 text-muted transition-colors hover:bg-error/10 hover:text-error"
                         >
-                          <span className="h-3 w-3 flex-none rounded-full bg-warning" />
-                          <span className="truncate text-meta-lg text-text">Face {i + 1}</span>
+                          <Trash2 className="h-3.5 w-3.5" />
                         </button>
-                        <div className="flex flex-none items-center gap-1.5">
-                          <span className="font-mono text-meta tabular-nums text-muted">
-                            ⌀{Math.round(c.r * 200)}%
-                          </span>
-                          <button
-                            type="button"
-                            aria-label="Remove face mosaic"
-                            onClick={() => store.removeRedaction(c.id)}
-                            className="hover:bg-error/10 rounded p-1 text-muted transition-colors hover:text-error"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
                       </div>
-                      <input
-                        type="range"
-                        min={0.01}
-                        max={1}
-                        step={0.005}
-                        value={c.r}
-                        onMouseDown={() => store.selectRedaction(c.id)}
-                        onChange={(e) => store.updateRedaction(c.id, { r: Number(e.target.value) })}
-                        className="mt-1.5 w-full accent-warning"
-                        aria-label="Mosaic circle size"
-                      />
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
+                    </div>
+                    <input
+                      type="range"
+                      min={0.01}
+                      max={1}
+                      step={0.005}
+                      value={c.r}
+                      onMouseDown={() => store.selectRedaction(c.id)}
+                      onChange={(e) => store.updateRedaction(c.id, { r: Number(e.target.value) })}
+                      className="mt-1.5 w-full accent-warning"
+                      aria-label="Mosaic circle size"
+                    />
+                  </li>
+                );
+              })}
+            </ul>
           </div>
 
           <div>
@@ -2162,19 +2180,19 @@ export function AnnotationWorkbench({
               Validation
             </h3>
             {mode === 'objects' ? (
-              objectValidation.length === 0 ? (
-                <div className="border-success/30 bg-success/10 flex items-center gap-2 rounded-md border px-2.5 py-2 text-meta-lg text-success">
+              !draft?.objects.length ? (
+                <p className="text-meta-lg text-muted">No objects placed yet.</p>
+              ) : objectValidation.length === 0 ? (
+                <div className="flex items-center gap-2 rounded-md border border-success/30 bg-success/10 px-2.5 py-2 text-meta-lg text-success">
                   <Check className="h-4 w-4 flex-none" />
-                  {draft?.objects.length
-                    ? `${draft.objects.length} object(s) valid.`
-                    : 'No objects placed yet.'}
+                  {draft.objects.length} object(s) valid.
                 </div>
               ) : (
                 <ul className="space-y-1.5">
                   {objectValidation.map((issue, i) => (
                     <li
                       key={`o-${i}`}
-                      className="border-error/30 bg-error/10 flex items-start gap-2 rounded-md border px-2.5 py-1.5 text-meta-lg text-error"
+                      className="flex items-start gap-2 rounded-md border border-error/30 bg-error/10 px-2.5 py-1.5 text-meta-lg text-error"
                     >
                       <AlertTriangle className="mt-0.5 h-3.5 w-3.5 flex-none" />
                       <span>{issue.message}</span>
@@ -2183,7 +2201,7 @@ export function AnnotationWorkbench({
                 </ul>
               )
             ) : validation?.ok ? (
-              <div className="border-success/30 bg-success/10 flex items-center gap-2 rounded-md border px-2.5 py-2 text-meta-lg text-success">
+              <div className="flex items-center gap-2 rounded-md border border-success/30 bg-success/10 px-2.5 py-2 text-meta-lg text-success">
                 <Check className="h-4 w-4 flex-none" />
                 Ready to submit.
               </div>
@@ -2192,7 +2210,7 @@ export function AnnotationWorkbench({
                 {(validation?.errors ?? []).map((e, i) => (
                   <li
                     key={`e-${i}`}
-                    className="border-error/30 bg-error/10 flex items-start gap-2 rounded-md border px-2.5 py-1.5 text-meta-lg text-error"
+                    className="flex items-start gap-2 rounded-md border border-error/30 bg-error/10 px-2.5 py-1.5 text-meta-lg text-error"
                   >
                     <AlertTriangle className="mt-0.5 h-3.5 w-3.5 flex-none" />
                     <span>{e.message}</span>
@@ -2205,7 +2223,7 @@ export function AnnotationWorkbench({
                 {(validation?.warnings ?? []).map((w, i) => (
                   <li
                     key={`w-${i}`}
-                    className="border-warning/30 bg-warning/10 flex items-start gap-2 rounded-md border px-2.5 py-1.5 text-meta-lg text-warning"
+                    className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning/10 px-2.5 py-1.5 text-meta-lg text-warning"
                   >
                     <AlertTriangle className="mt-0.5 h-3.5 w-3.5 flex-none" />
                     <span>{w.message}</span>
@@ -2215,8 +2233,18 @@ export function AnnotationWorkbench({
             )}
           </div>
 
+          {leftOut.map((message) => (
+            <p
+              key={message}
+              className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning/10 px-2.5 py-1.5 text-meta-lg text-warning"
+            >
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 flex-none" />
+              {message}
+            </p>
+          ))}
+
           {submitErrors.length > 0 && (
-            <div className="border-error/40 bg-error/10 rounded-md border p-2.5">
+            <div role="alert" className="rounded-md border border-error/40 bg-error/10 p-2.5">
               <p className="mb-1 text-meta font-medium uppercase tracking-wide text-error">
                 Submit failed
               </p>
@@ -2245,33 +2273,38 @@ export function AnnotationWorkbench({
       </div>
 
       {/* Bottom action bar */}
-      <div className="flex items-center justify-between gap-3 border-t border-border bg-surface px-6 py-3">
+      <div className="flex items-center justify-between gap-3 border-t border-border bg-surface px-3 py-2">
         <div className="flex items-center gap-2">
           <Button
             variant="ghost"
-            onClick={() => prevImageId && goToImage(prevImageId)}
+            onClick={() => prevImageId && void goToImage(prevImageId)}
             disabled={!prevImageId || !!busy}
-            title={prevImageId ? 'Previous image' : 'This is the first image'}
+            title={prevImageId ? 'Previous image (A)' : 'This is the first image'}
           >
             <ChevronLeft className="h-4 w-4" />
             Previous
           </Button>
           {typeof position === 'number' && typeof total === 'number' && total > 0 && (
             <span className="min-w-[3.5rem] text-center font-mono text-meta tabular-nums text-muted">
-              {position}/{total}
+              {position} of {total}
             </span>
           )}
           <Button
             variant="ghost"
-            onClick={() => nextImageId && goToImage(nextImageId)}
+            onClick={() => nextImageId && void goToImage(nextImageId)}
             disabled={!nextImageId || !!busy}
-            title={nextImageId ? 'Next image' : 'This is the last image'}
+            title={nextImageId ? 'Next image (D)' : 'This is the last image'}
           >
             Next
             <ChevronRight className="h-4 w-4" />
           </Button>
           <div className="mx-1 h-5 w-px bg-border" aria-hidden />
-          <Button variant="ghost" onClick={skip} disabled={!!busy}>
+          <Button
+            variant="ghost"
+            onClick={skip}
+            disabled={!!busy || image.status === 'ANNOTATED'}
+            title={image.status === 'ANNOTATED' ? 'Already annotated' : undefined}
+          >
             {busy === 'skip' ? (
               <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
@@ -2279,7 +2312,12 @@ export function AnnotationWorkbench({
             )}
             Skip
           </Button>
-          <Button variant="ghost" onClick={resetDraft} disabled={!!busy}>
+          <Button
+            variant="ghost"
+            onClick={resetDraft}
+            disabled={!!busy || store.past.length === 0}
+            title="Go back to how this image was when you opened it (you can undo this)"
+          >
             <RotateCcw className="h-4 w-4" />
             Reset
           </Button>
@@ -2305,7 +2343,8 @@ export function AnnotationWorkbench({
           </Button>
           <Button
             variant="secondary"
-            onClick={saveNow}
+            onClick={() => void save()}
+            title="Save now (Ctrl/Cmd+S)"
             disabled={!!busy || store.autosave === 'saving'}
           >
             Save draft
@@ -2313,8 +2352,8 @@ export function AnnotationWorkbench({
           <Button
             variant="success"
             onClick={submit}
-            disabled={!canSubmit}
-            title={canSubmit ? undefined : 'Resolve validation errors first'}
+            disabled={!!busy || !!submitBlocker}
+            title={submitBlocker ?? 'Submit and open the next image (Ctrl/Cmd+Enter)'}
           >
             {busy === 'submit' ? (
               <Loader2 className="h-4 w-4 animate-spin" />
@@ -2325,17 +2364,43 @@ export function AnnotationWorkbench({
           </Button>
         </div>
       </div>
-      <AppFooter compact />
     </div>
+  );
+}
+
+function PanelToggle({
+  side,
+  open,
+  onToggle,
+}: {
+  side: Side;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const Icon = side === 'left' ? PanelLeft : PanelRight;
+  const label = `${open ? 'Hide' : 'Show'} ${side} panel`;
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-pressed={open}
+      aria-label={label}
+      title={`${label} (${side === 'left' ? '[' : ']'})`}
+      className={RAIL_BUTTON}
+    >
+      <Icon className="h-4 w-4" />
+    </button>
   );
 }
 
 function AutosaveIndicator({
   status,
   lastSavedAt,
+  error,
 }: {
   status: AutosaveStatus;
   lastSavedAt: number | null;
+  error: string | null;
 }) {
   if (status === 'saving') {
     return (
@@ -2347,9 +2412,9 @@ function AutosaveIndicator({
   }
   if (status === 'error') {
     return (
-      <span className="inline-flex items-center gap-1.5 text-meta-lg text-error">
-        <AlertTriangle className="h-3.5 w-3.5" />
-        Save failed
+      <span role="alert" className="inline-flex items-center gap-1.5 text-meta-lg text-error">
+        <AlertTriangle className="h-3.5 w-3.5 flex-none" />
+        Save failed{error ? ` — ${error}` : ''}
       </span>
     );
   }
@@ -2364,5 +2429,121 @@ function AutosaveIndicator({
       </span>
     );
   }
-  return <span className="text-meta-lg text-muted">Idle</span>;
+  return <span className="text-meta-lg text-muted">No changes</span>;
+}
+
+/** Text input that applies its value on Enter or when it loses focus. */
+function CommitInput({
+  value,
+  onCommit,
+  ...props
+}: {
+  value: string;
+  onCommit: (value: string) => void;
+  placeholder?: string;
+  'aria-label'?: string;
+}) {
+  const [text, setText] = React.useState(value);
+  React.useEffect(() => setText(value), [value]);
+  return (
+    <input
+      {...props}
+      className="w-full min-w-0 flex-1 rounded border border-border-strong bg-bg px-2 py-1 font-mono text-meta text-text"
+      value={text}
+      onChange={(e) => setText(e.target.value)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') e.currentTarget.blur();
+      }}
+      onBlur={() => {
+        if (text.trim() !== value) onCommit(text.trim());
+        // A rejected value (e.g. an empty name) falls back to the stored one.
+        setText(text.trim() || value);
+      }}
+    />
+  );
+}
+
+/** One schema-defined attribute of the selected object. */
+function AttributeField({
+  def,
+  value,
+  disabled,
+  onChange,
+}: {
+  def: AttributeDef;
+  value: AttributeValue;
+  disabled: boolean;
+  onChange: (value: AttributeValue) => void;
+}) {
+  const field =
+    'min-w-0 flex-1 rounded border border-border-strong bg-bg px-2 py-1 text-meta text-text';
+  const numeric = def.type === 'integer' || def.type === 'decimal';
+  if (def.type === 'multi_choice') {
+    const chosen = Array.isArray(value) ? value : [];
+    return (
+      <fieldset disabled={disabled} className="text-meta text-text-secondary">
+        <legend className="mb-1 text-muted">{def.label}</legend>
+        <div className="flex flex-wrap gap-x-3 gap-y-1">
+          {(def.options ?? []).map((o) => (
+            <label key={o.value} className="flex items-center gap-1">
+              <input
+                type="checkbox"
+                checked={chosen.includes(o.value)}
+                onChange={(e) =>
+                  onChange(
+                    e.target.checked ? [...chosen, o.value] : chosen.filter((v) => v !== o.value),
+                  )
+                }
+              />
+              {o.label ?? o.value}
+            </label>
+          ))}
+        </div>
+      </fieldset>
+    );
+  }
+  return (
+    <label className="flex items-center gap-2 text-meta text-text-secondary">
+      <span className="w-16 flex-none truncate text-muted" title={def.label}>
+        {def.label}
+      </span>
+      {def.type === 'boolean' ? (
+        <input
+          type="checkbox"
+          checked={value === true}
+          disabled={disabled}
+          onChange={(e) => onChange(e.target.checked)}
+        />
+      ) : def.type === 'enum' || def.type === 'single_choice' ? (
+        <select
+          className={field}
+          disabled={disabled}
+          value={String(value ?? '')}
+          onChange={(e) => onChange(e.target.value || null)}
+        >
+          <option value="">—</option>
+          {(def.options ?? []).map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label ?? o.value}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <input
+          className={field}
+          disabled={disabled}
+          type={numeric ? 'number' : 'text'}
+          step={def.type === 'decimal' ? 'any' : undefined}
+          min={def.min}
+          max={def.max}
+          value={String(value ?? '')}
+          onChange={(e) =>
+            onChange(
+              numeric ? (e.target.value === '' ? null : Number(e.target.value)) : e.target.value,
+            )
+          }
+        />
+      )}
+    </label>
+  );
 }

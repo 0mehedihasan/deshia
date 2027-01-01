@@ -1,6 +1,12 @@
-import { asc, desc, eq } from 'drizzle-orm';
+import { desc, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { workspaces, type NewWorkspaceRow, type WorkspaceRow } from '@/db/schema';
+import {
+  images,
+  sourceImageDuplicates,
+  workspaces,
+  type NewWorkspaceRow,
+  type WorkspaceRow,
+} from '@/db/schema';
 import { newId } from './ids';
 
 /** Workspace repository. */
@@ -33,10 +39,6 @@ export function listWorkspaces(): WorkspaceRow[] {
   return db.select().from(workspaces).orderBy(desc(workspaces.updatedAt)).all();
 }
 
-export function mostRecentWorkspace(): WorkspaceRow | undefined {
-  return db.select().from(workspaces).orderBy(desc(workspaces.updatedAt)).limit(1).get();
-}
-
 /** Point a workspace at a user-authored schema version. */
 export function setWorkspaceSchema(
   id: string,
@@ -65,6 +67,43 @@ export function renameWorkspace(id: string, name: string): WorkspaceRow | undefi
     .get();
 }
 
+export interface MovedSource {
+  id: string;
+  path: string;
+  filename: string;
+}
+
+/** Point a workspace at new folders and its rows at the files found there, all or nothing. */
+export function moveWorkspaceFolders(
+  id: string,
+  input: {
+    sourceDir: string;
+    outputDir: string;
+    images: readonly MovedSource[];
+    duplicates: readonly MovedSource[];
+  },
+): void {
+  db.transaction((tx) => {
+    const updatedAt = Date.now();
+    tx.update(workspaces)
+      .set({ sourceDir: input.sourceDir, outputDir: input.outputDir, updatedAt })
+      .where(eq(workspaces.id, id))
+      .run();
+    for (const file of input.images) {
+      tx.update(images)
+        .set({ originalPath: file.path, originalFilename: file.filename, updatedAt })
+        .where(eq(images.id, file.id))
+        .run();
+    }
+    for (const file of input.duplicates) {
+      tx.update(sourceImageDuplicates)
+        .set({ originalPath: file.path, originalFilename: file.filename })
+        .where(eq(sourceImageDuplicates.id, file.id))
+        .run();
+    }
+  });
+}
+
 /**
  * Delete a workspace and everything it owns from the database.
  *
@@ -80,8 +119,4 @@ export function renameWorkspace(id: string, name: string): WorkspaceRow | undefi
 export function deleteWorkspace(id: string): boolean {
   const res = db.delete(workspaces).where(eq(workspaces.id, id)).run();
   return res.changes > 0;
-}
-
-export function firstWorkspace(): WorkspaceRow | undefined {
-  return db.select().from(workspaces).orderBy(asc(workspaces.createdAt)).limit(1).get();
 }

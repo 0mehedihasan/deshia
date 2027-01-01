@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { GEOMETRY_KINDS } from '@/core/geometry/types';
 import { ATTRIBUTE_TYPES } from './attributes';
 import { SCHEMA_FORMAT_VERSION, type RecursiveSchema, type SchemaNode } from './nodes';
-import { findDuplicateIds } from './traverse';
+import { findDuplicateIds, walkNodes } from './traverse';
 
 /**
  * Runtime validation for IMPORTED recursive schemas. Imported JSON is untrusted
@@ -109,7 +109,18 @@ export function parseRecursiveSchemaJson(json: string): SchemaValidationResult {
   } catch (err) {
     return { ok: false, errors: [`invalid JSON: ${(err as Error).message}`] };
   }
-  return validateRecursiveSchema(value);
+  const result = validateRecursiveSchema(value);
+  if (!result.ok) return result;
+  // Values are stored by key, so two attributes sharing one would overwrite each
+  // other. Checked on the way in only: a stored schema must always stay readable.
+  const errors: string[] = [];
+  walkNodes(result.schema.roots, (node) => {
+    const keys = (node.attributes ?? []).map((a) => a.key);
+    for (const key of new Set(keys.filter((k, i) => keys.indexOf(k) !== i))) {
+      errors.push(`"${node.name}" has two attributes with the key "${key}"`);
+    }
+  });
+  return errors.length > 0 ? { ok: false, errors } : result;
 }
 
 /** Serialize a schema to pretty JSON for export (native, lossless). */

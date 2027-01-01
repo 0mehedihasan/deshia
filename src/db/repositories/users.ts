@@ -1,4 +1,4 @@
-import { and, eq, gt } from 'drizzle-orm';
+import { and, eq, gt, lte } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { sessions, users, type SessionRow, type UserRow } from '@/db/schema';
 import { createHash } from '@/core/auth/password';
@@ -67,5 +67,5 @@ export function deleteSession(token: string): void {
 }
 
 export function pruneExpiredSessions(): void {
-  db.delete(sessions).where(eq(sessions.expiresAt, Date.now())).run();
+  db.delete(sessions).where(lte(sessions.expiresAt, Date.now())).run();
 }

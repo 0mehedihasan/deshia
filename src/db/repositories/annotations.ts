@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { eq } from 'drizzle-orm';
 import { db } from '@/db/client';
 import {
@@ -10,13 +11,17 @@ import {
 } from '@/db/schema';
 import type {
   AnnotationBox,
+  AnnotationObject,
   AnnotationState,
   AnnotationStatus,
   RedactionCircle,
   Visibility,
 } from '@/types/domain';
 import { clampRedaction } from '@/core/annotation/redaction';
+import { markExportSucceeded } from './export-jobs';
 import { newId } from './ids';
+import { setImageStatus } from './images';
+import { getObjectsForImage, writeObjects } from './objects';
 
 /**
  * Annotation repository — the data-safety-critical path.
@@ -24,8 +29,8 @@ import { newId } from './ids';
  * Guarantees (see .claude/CLAUDE.md §2, §6, §11):
  *  - Every mutation is a single transaction (annotation + boxes + audit event).
  *  - `annotation_events` is append-only; history is never destroyed.
- *  - Marking an image ANNOTATED is done ONLY by the submission transaction
- *    after files are verified — never here on a draft save.
+ *  - Marking an image ANNOTATED is done ONLY by completeSubmission, after files
+ *    are verified — never on a draft save.
  */
 
 export interface DraftInput {
@@ -39,6 +44,8 @@ export interface DraftInput {
   boxes: Array<Pick<AnnotationBox, 'componentKey' | 'box' | 'visibility' | 'vehicleInstanceId'>>;
   /** Circular face/privacy regions to blur into exported copies. */
   redactions: RedactionCircle[];
+  /** Independent objects, saved in the same transaction. */
+  objects: readonly AnnotationObject[];
 }
 
 function parseVisibility(json: string): Record<string, Visibility> {
@@ -77,7 +84,11 @@ function parseRedactions(json: string): RedactionCircle[] {
   }
 }
 
-function rowToState(annotation: AnnotationRow, boxes: BoundingBoxRow[]): AnnotationState {
+function rowToState(
+  annotation: AnnotationRow,
+  boxes: BoundingBoxRow[],
+  objects: AnnotationObject[],
+): AnnotationState {
   return {
     imageId: annotation.imageId,
     schemaId: annotation.schemaId,
@@ -85,7 +96,7 @@ function rowToState(annotation: AnnotationRow, boxes: BoundingBoxRow[]): Annotat
     classKey: annotation.classKey,
     viewKey: annotation.viewKey,
     componentVisibility: parseVisibility(annotation.componentVisibility),
-    objects: [],
+    objects,
     redactions: parseRedactions(annotation.redactions),
     status: annotation.status as AnnotationStatus,
     annotationVersion: annotation.annotationVersion,
@@ -112,12 +123,38 @@ export function getAnnotationByImage(imageId: string): AnnotationState | undefin
     .from(boundingBoxes)
     .where(eq(boundingBoxes.annotationId, annotation.id))
     .all();
-  return rowToState(annotation, boxes);
+  return rowToState(annotation, boxes, getObjectsForImage(imageId));
+}
+
+/** The user-editable part of an annotation, comparable across a JSON round trip. */
+function contentOf(a: DraftInput | AnnotationState): unknown {
+  return JSON.parse(
+    JSON.stringify({
+      schemaId: a.schemaId,
+      schemaVersion: a.schemaVersion,
+      classKey: a.classKey,
+      viewKey: a.viewKey,
+      componentVisibility: a.componentVisibility,
+      redactions: a.redactions,
+      boxes: a.boxes.map((b) => [
+        b.componentKey,
+        b.vehicleInstanceId ?? null,
+        b.visibility,
+        b.box.xMin,
+        b.box.yMin,
+        b.box.xMax,
+        b.box.yMax,
+      ]),
+      objects: [...a.objects].sort((x, y) => (x.id < y.id ? -1 : 1)),
+    }),
+  );
 }
 
 /**
  * Persist a draft atomically: upsert the annotation, replace its boxes, append
  * a DRAFT_SAVED event, and move the image to IN_PROGRESS (never ANNOTATED).
+ * An annotated image goes back to IN_PROGRESS too: its export is now out of date.
+ * Saving what is already stored changes nothing.
  */
 export function saveDraft(input: DraftInput): AnnotationState {
   return db.transaction((tx) => {
@@ -127,6 +164,11 @@ export function saveDraft(input: DraftInput): AnnotationState {
       .from(annotations)
       .where(eq(annotations.imageId, input.imageId))
       .get();
+
+    if (existing) {
+      const stored = getAnnotationByImage(input.imageId)!;
+      if (isDeepStrictEqual(contentOf(stored), contentOf(input))) return stored;
+    }
 
     let annotationId: string;
     if (existing) {
@@ -185,6 +227,8 @@ export function saveDraft(input: DraftInput): AnnotationState {
         .run();
     }
 
+    writeObjects(tx, input);
+
     // Append-only audit snapshot.
     tx.insert(annotationEvents)
       .values({
@@ -203,9 +247,8 @@ export function saveDraft(input: DraftInput): AnnotationState {
       })
       .run();
 
-    // Draft progress: PENDING → IN_PROGRESS (never ANNOTATED here).
     const img = tx.select().from(images).where(eq(images.id, input.imageId)).get();
-    if (img && img.status === 'PENDING') {
+    if (img && img.status !== 'ERROR') {
       tx.update(images)
         .set({ status: 'IN_PROGRESS', updatedAt: ts })
         .where(eq(images.id, input.imageId))
@@ -218,17 +261,17 @@ export function saveDraft(input: DraftInput): AnnotationState {
       .from(boundingBoxes)
       .where(eq(boundingBoxes.annotationId, annotationId))
       .all();
-    return rowToState(saved, boxes);
+    return rowToState(saved, boxes, [...input.objects]);
   });
 }
 
 /**
- * Mark an annotation SUBMITTED and bump its version, appending an audit event.
- * The image status transition to ANNOTATED is performed by the submission
- * transaction (submit.ts) only after files are verified on disk.
+ * Record a finished submission in one transaction: annotation SUBMITTED with a
+ * bumped version, audit event, image ANNOTATED, export job SUCCEEDED. Call it
+ * only after the exported files are verified on disk.
  */
-export function markSubmitted(imageId: string): AnnotationState {
-  return db.transaction((tx) => {
+export function completeSubmission(imageId: string, exportJobId: string, outputs: string[]): void {
+  db.transaction((tx) => {
     const ts = Date.now();
     const annotation = tx.select().from(annotations).where(eq(annotations.imageId, imageId)).get();
     if (!annotation) {
@@ -252,12 +295,8 @@ export function markSubmitted(imageId: string): AnnotationState {
         createdAt: ts,
       })
       .run();
-    const saved = tx.select().from(annotations).where(eq(annotations.id, annotation.id)).get()!;
-    const boxes = tx
-      .select()
-      .from(boundingBoxes)
-      .where(eq(boundingBoxes.annotationId, annotation.id))
-      .all();
-    return rowToState(saved, boxes);
+    // Same connection, so these join this transaction.
+    setImageStatus(imageId, 'ANNOTATED');
+    markExportSucceeded(exportJobId, outputs);
   });
 }

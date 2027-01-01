@@ -51,7 +51,7 @@ Update the affected `docs/` and `.claude/CLAUDE.md` when behavior changes.
 
 ## Environment notes
 
-- Package manager is **pnpm**. Node ≥ 20.11.
+- Package manager is **pnpm**. Node ≥ 22.
 - `better-sqlite3` and `sharp` are native modules (need Xcode CLT on macOS).
 - The DB runs in the Next Node runtime, not the Tauri/Rust side. Tauri is a thin
   shell (webview + native dialogs). See [`docs/architecture.md`](./docs/architecture.md).

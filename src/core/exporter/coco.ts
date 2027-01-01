@@ -20,6 +20,8 @@ export interface CocoObjectInput {
   /** Object class name — the schema component key (machine-stable). */
   name: string;
   box: NormalizedBox;
+  /** Outline in absolute pixels, for polygon objects. */
+  polygon?: Array<[number, number]>;
 }
 
 export interface CocoDocInput {
@@ -52,7 +54,7 @@ export function generateCocoJson(doc: CocoDocInput): string {
       bbox: [round2(px.xMin), round2(px.yMin), round2(w), round2(h)],
       area: round2(w * h),
       iscrowd: 0,
-      segmentation: [] as number[][],
+      segmentation: obj.polygon ? [obj.polygon.flat()] : ([] as number[][]),
     };
   });
 

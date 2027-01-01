@@ -1,11 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  interpolateGeometry,
-  interpolateTrackObject,
-  interpolatedRange,
-  lerpAngle,
-  progress,
-} from './interpolation';
+import { interpolateGeometry, interpolateTrackObject, lerpAngle, progress } from './interpolation';
 import { createObject } from './objects';
 
 const size = { width: 1000, height: 500 };
@@ -55,7 +49,6 @@ describe('track interpolation', () => {
     expect(mid?.id).toContain('interpolated');
     if (mid?.geometry.kind !== 'box') throw new Error('expected box');
     expect(mid.geometry.box.xMin).toBeCloseTo(0.3);
-    expect(interpolatedRange(frames, 0, 3, size).map((o) => o.frameNumber)).toEqual([1, 2]);
   });
 
   it('closes track segments at outside keyframes', () => {

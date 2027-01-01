@@ -5,6 +5,7 @@ import {
   imageNormToStage,
   panView,
   stageToImageNorm,
+  wheelZoomFactor,
   zoomViewAt,
 } from '@/core/geometry/transform';
 
@@ -36,6 +37,14 @@ describe('viewport transforms', () => {
     expect(after.x).toBeCloseTo(before.x, 10);
     expect(after.y).toBeCloseTo(before.y, 10);
     expect(zoomed.scale).toBeCloseTo(3, 10);
+  });
+
+  it('zooms in on wheel up, out on wheel down, and never jumps', () => {
+    const wheel = (deltaY: number) => wheelZoomFactor({ deltaY, deltaMode: 0, ctrlKey: false });
+    expect(wheel(-4)).toBeGreaterThan(1);
+    expect(wheel(-4)).toBeLessThan(1.02);
+    expect(wheel(-100) * wheel(100)).toBeCloseTo(1, 10);
+    expect(wheel(-5000)).toBe(wheel(-100));
   });
 
   it('panning shifts only the offset, not the scale', () => {

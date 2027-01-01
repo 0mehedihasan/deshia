@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { RICKSHAW_SCHEMA } from '@/schemas/rickshaw';
 import { findLabelByLegacyKey, migrateFlatToRecursive } from '@/schemas/migrate';
-import { collectIds, flattenLabels, maxDepth } from '@/schemas/traverse';
+import { collectIds, flattenLabels } from '@/schemas/traverse';
 import {
   parseRecursiveSchemaJson,
   serializeRecursiveSchema,
@@ -17,7 +17,7 @@ describe('flat -> recursive migration (safe, reference-preserving)', () => {
     const rec = migrateFlatToRecursive(RICKSHAW_SCHEMA);
     expect(rec.formatVersion).toBe(1);
     expect(rec.roots).toHaveLength(RICKSHAW_SCHEMA.classes.length);
-    expect(maxDepth(rec.roots)).toBe(3);
+    expect(rec.roots[0]!.children[0]!.children[0]!.kind).toBe('label');
     expect(flattenLabels(rec.roots)).toHaveLength(flatComponentCount);
   });
 
@@ -93,5 +93,21 @@ describe('recursive schema import validation (untrusted JSON)', () => {
     const back = parseRecursiveSchemaJson(serializeRecursiveSchema(rec));
     expect(back.ok).toBe(true);
     if (back.ok) expect(flattenLabels(back.schema.roots)).toHaveLength(flatComponentCount);
+  });
+
+  it('rejects a label with two attributes sharing a key', () => {
+    const attribute = { id: 'a', key: 'color', label: 'Color', type: 'text' as const };
+    const label = {
+      id: 'l',
+      kind: 'label' as const,
+      name: 'L',
+      enabled: true,
+      archived: false,
+      visible: true,
+      attributes: [attribute, { ...attribute, id: 'b' }],
+      children: [],
+    };
+    const res = parseRecursiveSchemaJson(JSON.stringify({ ...rec, roots: [label] }));
+    expect(res.ok).toBe(false);
   });
 });

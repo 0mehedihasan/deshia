@@ -62,17 +62,16 @@ Directory map (`src/`):
 | --- | --- |
 | `app/` | Next.js App Router routes, layouts, server actions, route handlers |
 | `components/` | Reusable UI (incl. `components/ui` shadcn primitives) |
-| `features/` | Screen-level feature modules: workspace, dataset, annotation, dashboard, export, settings |
+| `features/` | Screen-level feature modules: welcome, dashboard, annotation, schema, analytics, settings, auth |
 | `core/scanner/` | Recursive scan, checksum, Sharp original-image metadata, classification |
 | `core/filesystem/` | Path validation, filename sanitization, output tree |
 | `core/annotation/` | Schema-driven engine, color palette, bbox math, validation |
 | `core/recovery/` | Draft detection + resume |
 | `core/exporter/` | Pascal VOC XML, filename generation, submission transaction |
-| `core/validation/` | Shared validators |
 | `db/schema/` | Drizzle tables | `db/repositories/` | data access | `db/migrations/` | generated SQL |
 | `schemas/` | AnnotationSchema types, zod validation, built-in Rickshaw schema |
 | `stores/` | Zustand client stores (annotation working state, autosave status) |
-| `hooks/`, `lib/`, `types/`, `utils/` | Cross-cutting helpers |
+| `lib/`, `types/` | Cross-cutting helpers |
 
 **Runtime model:** Next.js runs with a Node runtime so Drizzle + `better-sqlite3`
 + `sharp` work server-side. Tauri hosts the webview and provides native folder
@@ -81,7 +80,7 @@ packaged runtime and the Node-sidecar note.
 
 ## 4. Technology stack
 
-Next.js 14 (App Router) · React 18 · **strict** TypeScript · Tailwind + shadcn/ui
+Next.js 15 (App Router) · React 19.2 (keep react-konva on 19.2: Next bundles that React) · **strict** TypeScript · Tailwind + shadcn/ui
 · Lucide icons · Geist Sans/Mono · Zustand · SQLite via **Drizzle ORM** +
 `better-sqlite3` · **Sharp** for image metadata/copies · **Konva/react-konva**
 canvas · **Tauri v2** desktop shell · Vitest + Playwright · **pnpm**. Avoid new
@@ -110,8 +109,8 @@ semantic classes (`bg-surface`, `text-muted`, `border-strong`, `text-primary`
 | text | `#F5F7FA` | `#111827` |
 | text-secondary | `#B1BAC4` | `#4B5563` |
 | muted | `#7D8792` | `#6B7280` |
-| primary | `#4DA3FF` | `#2563EB` |
-| success / warning / error | `#32D583` / `#F5B942` / `#F04438` | `#059669` / `#D97706` / `#DC2626` |
+| primary | `#4DA3FF` | `#1D4ED8` |
+| success / warning / error | `#32D583` / `#F5B942` / `#F4574A` | `#046C4E` / `#A34B08` / `#B91C1C` |
 
 Type: Geist Sans for UI; **Geist Mono for file paths, dimensions, IDs, technical
 metadata.** Radius: buttons/inputs 8px, cards 10–12px, large surfaces 12–16px;
@@ -123,7 +122,8 @@ avoid pills. Spacing scale: 4/8/12/16/20/24/32/40/48.
   Image, Annotation, BoundingBox, AnnotationEvent, ExportJob (schema/class/view/
   component are string keys resolved against the versioned AnnotationSchema).
 - Foreign keys ON, every FK indexed, timestamps are epoch ms.
-- Image status: `PENDING | IN_PROGRESS | ANNOTATED | SKIPPED | ERROR`.
+- Image status: `PENDING | IN_PROGRESS | ANNOTATED | SKIPPED | ERROR`. Editing an
+  annotated image moves it back to `IN_PROGRESS` until it is submitted again.
 - Annotation status: `DRAFT | SUBMITTED`; submissions bump `annotationVersion`.
 - **`annotation_events` is append-only** — the audit/recovery trail. Never
   destructively delete annotation history; archive instead.
@@ -207,13 +207,17 @@ Use the dedicated utility `src/core/annotation/palette.ts`. Requirements:
 - Validate every path (no traversal); restrict writes to the workspace output.
 - Initial export format: **Pascal VOC XML** (`filename, path, size{width,height,
   depth}, object{name,pose,truncated,difficult,bndbox{xmin,ymin,xmax,ymax}}`).
-  COCO/YOLO are declared in the UI but not yet implemented.
+  COCO, YOLO, CVAT 1.1 XML/ZIP and the native project are implemented as well;
+  see `docs/export-format.md`.
 
 ## 11. Submission transaction (order matters)
 
 1. Validate → 2. Persist annotation → 3. Generate XML → 4. Copy RAW image →
 5. Copy annotated (clean) image → 6. Verify files exist/non-empty →
 7. Update DB → 8. Mark image `ANNOTATED` → 9. Load next `PENDING`.
+Submit and the dashboard's **Export all again** share this path
+(`exportAndComplete` in `src/app/actions/annotation.ts`); videos export CVAT video
+XML instead of images. A missing output folder is an error, never recreated.
 Any failure: preserve annotation, do **not** mark complete, show a useful error,
 allow retry. Marking `ANNOTATED` happens **only after** step 6 verification.
 
@@ -222,6 +226,8 @@ allow retry. Marking `ANNOTATED` happens **only after** step 6 verification.
 - Vitest unit tests for pure logic: scanner, checksum, schema validation,
   annotation validation, bbox normalization/conversion, color assignment,
   filename generation, XML generation, export, recovery.
+- `pnpm test:db` (Node's test runner, temporary SQLite file) for the save → submit
+  → edit → resubmit path in the server actions and repositories.
 - Playwright e2e for the full loop: create workspace → scan → annotate →
   distinct box colors → save draft → reopen/resume → submit → verify output +
   DB status → next image.
@@ -236,7 +242,7 @@ the smallest coherent change. 3. Keep the ontology in schemas, not the engine.
 5. Run typecheck + lint + tests. 6. Update the relevant `docs/` and this file.
 
 Commands: `pnpm dev` · `pnpm typecheck` · `pnpm lint` · `pnpm test` ·
-`pnpm test:e2e` · `pnpm db:generate` · `pnpm db:migrate` · `pnpm tauri:dev`.
+`pnpm test:db` · `pnpm test:e2e` · `pnpm db:generate` · `pnpm db:migrate` · `pnpm tauri:dev`.
 
 ## 14. Key architectural decisions
 

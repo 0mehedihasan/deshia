@@ -85,13 +85,26 @@ export function colorForIndex(index: number): AnnotationColor {
  * component keys for the current class+view (stable for the session). Distinct
  * keys receive distinct colors; order determines the assignment.
  */
-export function assignPaletteColors(componentKeys: readonly string[]): Map<string, AnnotationColor> {
+export function assignPaletteColors(
+  componentKeys: readonly string[],
+): Map<string, AnnotationColor> {
   const map = new Map<string, AnnotationColor>();
   let i = 0;
   for (const key of componentKeys) {
     if (map.has(key)) continue; // de-dupe while preserving first position
     map.set(key, colorForIndex(i));
     i += 1;
+  }
+  return map;
+}
+
+/** Object-label colors: the schema's explicit color wins, else a stable palette slot. */
+export function colorsForLabels(
+  labels: readonly { id: string; color?: string }[],
+): Map<string, AnnotationColor> {
+  const map = assignPaletteColors(labels.map((l) => l.id));
+  for (const l of labels) {
+    if (l.color && /^#[0-9a-f]{6}$/i.test(l.color)) map.set(l.id, deriveColor(l.color));
   }
   return map;
 }

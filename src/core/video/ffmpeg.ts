@@ -1,6 +1,11 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { describeFfmpegError, parseVideoProbe, type VideoProbe } from './probe';
+import {
+  describeFfmpegError,
+  parseVideoProbe,
+  seekSecondsForFrame,
+  type VideoProbe,
+} from './probe';
 
 /**
  * Optional ffmpeg/ffprobe bridge. Both binaries are looked up on PATH; when
@@ -14,17 +19,22 @@ const run = promisify(execFile);
 const FFMPEG = process.env.DESHIA_FFMPEG ?? 'ffmpeg';
 const FFPROBE = process.env.DESHIA_FFPROBE ?? 'ffprobe';
 
-export async function probeVideoFile(filePath: string): Promise<VideoProbe | null> {
+async function probeJson(filePath: string): Promise<string | null> {
   try {
     const { stdout } = await run(
       FFPROBE,
       ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', filePath],
       { maxBuffer: 8 * 1024 * 1024, timeout: 30_000 },
     );
-    return parseVideoProbe(stdout);
+    return stdout;
   } catch {
     return null;
   }
+}
+
+export async function probeVideoFile(filePath: string): Promise<VideoProbe | null> {
+  const json = await probeJson(filePath);
+  return json === null ? null : parseVideoProbe(json);
 }
 
 const frameCache = new Map<string, Buffer>();
@@ -42,17 +52,24 @@ export async function decodeVideoFrame(
   if (cached) return cached;
 
   try {
+    // Seeking skips decoding everything before the frame. Without a fixed frame
+    // rate the exact frame can only be found by counting from the start.
+    const json = frame > 0 ? await probeJson(filePath) : null;
+    const seek = json === null ? null : seekSecondsForFrame(json, frame);
+    // Land early, then step forward: a jump straight to a frame that is stored
+    // after a later keyframe would return that keyframe instead.
+    const coarse = Math.max(0, (seek ?? 0) - 1);
     const { stdout } = await run(
       FFMPEG,
       [
         '-v',
         'error',
+        ...(seek === null ? [] : ['-ss', coarse.toFixed(6)]),
         '-i',
         filePath,
+        ...(seek === null ? [] : ['-ss', (seek - coarse).toFixed(6)]),
         '-vf',
-        `select=eq(n\\,${frame}),scale='min(${maxWidth}\\,iw)':-2`,
-        '-vsync',
-        '0',
+        `${seek === null ? `select=eq(n\\,${frame}),` : ''}scale='min(${maxWidth}\\,iw)':-2`,
         '-frames:v',
         '1',
         '-f',
@@ -73,8 +90,4 @@ export async function decodeVideoFrame(
     console.warn(`Video frame ${frame} unavailable: ${describeFfmpegError(String(err))}`);
     return null;
   }
-}
-
-export function clearFrameCache(): void {
-  frameCache.clear();
 }

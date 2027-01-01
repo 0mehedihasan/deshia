@@ -16,17 +16,18 @@ The SQLite database is the source of truth. As the user annotates:
 
 ## Autosave triggers
 
-Autosave (`src/stores/annotation.ts` + repository) fires on:
+Autosave (`src/features/annotation/use-draft-saving.ts`) fires on:
 
 - class change
 - view change
 - component visibility change
 - bounding box created / moved / resized / deleted
 
-Rapid geometry edits (move/resize) are **debounced** to avoid thrashing SQLite;
-discrete events (create/delete/class/view) flush promptly. The UI shows a subtle
-status — `Saved`, `Saving…`, or `Unsaved changes` — and never interrupts the
-workflow with modal popups.
+Every edit is **debounced** (0.8 s) and copied to the browser's IndexedDB until
+the server has it. Saves run one after another, and leaving the image flushes
+pending edits at once. The UI shows a subtle status — `Saved`, `Saving…`,
+`Unsaved changes`, or `Save failed` with the reason. A dialog appears only when
+another window saved the same image first, or when a lost edit can be restored.
 
 ## Crash recovery on reopen
 
@@ -54,3 +55,11 @@ Draft:  Rickshaw · Side · 3 bounding boxes
 - A draft is only ever removed by an explicit, logged user action.
 - Because `annotation_events` is append-only, a reviewer can reconstruct how any
   annotation reached its current state.
+
+## Restoring a backup
+
+Settings → **Create snapshot** writes a `deshia-backup-…` folder. **Restore a
+backup** on the start screen (`src/db/restore.ts`) verifies its checksum, checks
+and upgrades a copy, saves the current database as `before-restore-….db` beside
+the live one, and only then swaps the files. It replaces every workspace; source
+photos and exported files are not touched. Backups from a newer DeshiA are refused.

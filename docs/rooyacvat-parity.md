@@ -178,8 +178,8 @@ Verification: `pnpm typecheck`, `pnpm lint`, `pnpm test` (210 passed, 1 skipped)
   frames, attribute coverage) with Markdown report; wired into the Statistics
   screen with an Export report button.
 - Local snapshot export in Settings: checkpointed SQLite database + workspace
-  output tree + SHA-256 manifest. The live database is never overwritten;
-  restore is a documented manual step with the app closed.
+  output tree + SHA-256 manifest. **Restore a backup** on the start screen checks
+  it and keeps a copy of the replaced database.
 - Settings now lists CVAT XML and native project as available formats.
 - CI workflow (`.github/workflows/ci.yml`) runs typecheck, lint, tests and build.
 

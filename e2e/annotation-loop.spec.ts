@@ -1,7 +1,8 @@
 import { test, expect } from '@playwright/test';
-import { mkdtempSync, mkdirSync, existsSync, writeFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import sharp from 'sharp';
 
 /**
  * End-to-end: the full annotation loop.
@@ -16,12 +17,14 @@ import { join } from 'node:path';
  * absolute paths into the workspace form's path inputs (see native-dialog.ts).
  */
 
-// A minimal but valid 2x2 PNG (sharp can read its metadata). The exact pixels
-// are irrelevant — only that it is a real, decodable image.
-const TINY_PNG_BASE64 =
-  'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR4nGP8z8Dwn4EIwDiqEAAI7QP/f5tqLwAAAABJRU5ErkJggg==';
+/** Two different photos: identical files would be skipped as duplicates. */
+async function writeImage(file: string, background: string) {
+  await sharp({ create: { width: 640, height: 480, channels: 3, background } })
+    .png()
+    .toFile(file);
+}
 
-function makeFixtures(): { root: string; sourceDir: string; outputDir: string } {
+async function makeFixtures() {
   const root = mkdtempSync(join(tmpdir(), 'deshia-e2e-'));
   const sourceDir = join(root, 'source');
   // The exporter creates a `DeshiA_Output/` tree *inside* the chosen output
@@ -29,16 +32,15 @@ function makeFixtures(): { root: string; sourceDir: string; outputDir: string } 
   const outputDir = join(root, 'out');
   mkdirSync(sourceDir, { recursive: true });
   mkdirSync(outputDir, { recursive: true });
-  const png = Buffer.from(TINY_PNG_BASE64, 'base64');
   // Two source images so the loop has a "next image" after the first submit.
-  writeFileSync(join(sourceDir, 'rickshaw_back_01.png'), png);
-  writeFileSync(join(sourceDir, 'rickshaw_back_02.png'), png);
+  await writeImage(join(sourceDir, 'rickshaw_back_01.png'), '#446688');
+  await writeImage(join(sourceDir, 'rickshaw_back_02.png'), '#886644');
   return { root, sourceDir, outputDir };
 }
 
 test.describe('DeshiA annotation loop', () => {
   test('create → scan → annotate (distinct colors) → save/resume → submit', async ({ page }) => {
-    const fx = makeFixtures();
+    const fx = await makeFixtures();
 
     // 1. Welcome → create a workspace (type paths; no native picker in-browser).
     await page.goto('/');
@@ -60,8 +62,12 @@ test.describe('DeshiA annotation loop', () => {
     await page.locator('select').first().selectOption({ label: 'Rickshaw' });
     await page.locator('select').nth(1).selectOption({ label: 'Back' });
 
-    const bodyItem = page.locator('li', { hasText: 'Rickshaw Body' });
-    const rearItem = page.locator('li', { hasText: 'Rear Drive Assembly' });
+    const componentItem = (name: string) =>
+      page
+        .locator('li', { hasText: name })
+        .filter({ has: page.getByRole('button', { name: 'Draw box' }) });
+    const bodyItem = componentItem('Rickshaw Body');
+    const rearItem = componentItem('Rear Drive Assembly');
     await expect(bodyItem).toBeVisible();
     await expect(rearItem).toBeVisible();
 
@@ -110,7 +116,7 @@ test.describe('DeshiA annotation loop', () => {
     // 7. Submit → the strict transaction writes + verifies output files, marks
     // the image ANNOTATED, and advances to the next pending image.
     await page.getByRole('button', { name: 'Submit' }).click();
-    await page.waitForURL(/\/annotate|\/workspace\/[^/]+$/, { timeout: 30_000 });
+    await expect(page.getByText('1/2 done')).toBeVisible({ timeout: 30_000 });
 
     // 8. Verify Pascal VOC output on disk: an annotation XML was written under
     // DeshiA_Output/ANNOTATED/rickshaw/back/annotations.

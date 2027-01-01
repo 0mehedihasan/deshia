@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   clampRedaction,
-  isValidRedaction,
   MAX_NORMALIZED_RADIUS,
   MIN_NORMALIZED_RADIUS,
   mosaicDownscaleSize,
@@ -13,27 +12,6 @@ import type { RedactionCircle } from '@/types/domain';
 function circle(overrides: Partial<RedactionCircle> = {}): RedactionCircle {
   return { id: 'r1', cx: 0.5, cy: 0.5, r: 0.1, ...overrides };
 }
-
-describe('isValidRedaction', () => {
-  it('accepts an in-range circle', () => {
-    expect(isValidRedaction(circle())).toBe(true);
-  });
-
-  it('rejects a non-finite coordinate', () => {
-    expect(isValidRedaction(circle({ cx: Number.NaN }))).toBe(false);
-    expect(isValidRedaction(circle({ r: Number.POSITIVE_INFINITY }))).toBe(false);
-  });
-
-  it('rejects an out-of-frame center', () => {
-    expect(isValidRedaction(circle({ cx: -0.01 }))).toBe(false);
-    expect(isValidRedaction(circle({ cy: 1.5 }))).toBe(false);
-  });
-
-  it('rejects a sub-threshold or oversized radius', () => {
-    expect(isValidRedaction(circle({ r: MIN_NORMALIZED_RADIUS / 2 }))).toBe(false);
-    expect(isValidRedaction(circle({ r: MAX_NORMALIZED_RADIUS + 0.1 }))).toBe(false);
-  });
-});
 
 describe('clampRedaction', () => {
   it('keeps an in-range circle unchanged (preserving id)', () => {

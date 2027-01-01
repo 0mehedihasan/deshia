@@ -1,5 +1,28 @@
 import { clsx, type ClassValue } from 'clsx';
-import { twMerge } from 'tailwind-merge';
+import { extendTailwindMerge } from 'tailwind-merge';
+
+// Without this, our custom sizes look like colors to tailwind-merge, so a class
+// list with `text-primary-fg text-body` silently loses its text color.
+const twMerge = extendTailwindMerge({
+  extend: {
+    classGroups: {
+      'font-size': [
+        {
+          text: [
+            'meta',
+            'meta-lg',
+            'body',
+            'body-lg',
+            'section',
+            'section-lg',
+            'title',
+            'title-lg',
+          ],
+        },
+      ],
+    },
+  },
+});
 
 /** Merge conditional class names and de-duplicate Tailwind utilities. */
 export function cn(...inputs: ClassValue[]): string {
@@ -24,4 +47,9 @@ export function formatPercent(ratio: number): string {
 /** Clamp a number into an inclusive range. */
 export function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
+}
+
+/** "Name v2", without repeating a version the name already ends with. */
+export function withVersion(name: string, version: number): string {
+  return name.endsWith(` v${version}`) ? name : `${name} v${version}`;
 }

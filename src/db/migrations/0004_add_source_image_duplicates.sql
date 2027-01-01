@@ -1,4 +1,4 @@
-CREATE TABLE `source_image_duplicates` (
+CREATE TABLE IF NOT EXISTS `source_image_duplicates` (
 	`id` text PRIMARY KEY NOT NULL,
 	`workspace_id` text NOT NULL,
 	`duplicate_of_image_id` text,
@@ -18,8 +18,8 @@ CREATE TABLE `source_image_duplicates` (
 	FOREIGN KEY (`duplicate_of_image_id`) REFERENCES `images`(`id`) ON UPDATE no action ON DELETE set null
 );
 --> statement-breakpoint
-CREATE INDEX `source_image_duplicates_workspace_idx` ON `source_image_duplicates` (`workspace_id`);
+CREATE INDEX IF NOT EXISTS `source_image_duplicates_workspace_idx` ON `source_image_duplicates` (`workspace_id`);
 --> statement-breakpoint
-CREATE INDEX `source_image_duplicates_checksum_idx` ON `source_image_duplicates` (`workspace_id`,`checksum`);
+CREATE INDEX IF NOT EXISTS `source_image_duplicates_checksum_idx` ON `source_image_duplicates` (`workspace_id`,`checksum`);
 --> statement-breakpoint
-CREATE UNIQUE INDEX `source_image_duplicates_path_uq` ON `source_image_duplicates` (`workspace_id`,`original_path`);
+CREATE UNIQUE INDEX IF NOT EXISTS `source_image_duplicates_path_uq` ON `source_image_duplicates` (`workspace_id`,`original_path`);

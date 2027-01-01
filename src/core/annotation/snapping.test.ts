@@ -1,20 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { geometryVertices, simplifyFreehand, snapPoint } from './snapping';
+import { geometryVertices, simplifyFreehand } from './snapping';
 import type { Geometry } from '@/core/geometry/types';
 
 const size = { width: 1000, height: 500 };
 
 describe('snapping and freehand', () => {
-  it('snaps only within the pixel tolerance', () => {
-    const target = { x: 0.5, y: 0.5 };
-    expect(snapPoint({ x: 0.505, y: 0.5 }, [target], size, 10)).toEqual({
-      point: target,
-      snapped: true,
-    });
-    const far = snapPoint({ x: 0.8, y: 0.8 }, [target], size, 10);
-    expect(far.snapped).toBe(false);
-  });
-
   it('extracts vertices from every point-list geometry', () => {
     const polygon: Geometry = {
       kind: 'polygon',

@@ -20,7 +20,7 @@ set up, work, and submit changes. Coding agents should also read
 
 | Tool | Version | Notes |
 | --- | --- | --- |
-| Node.js | ≥ 20.11 | |
+| Node.js | ≥ 22 | |
 | pnpm | ≥ 9 | `corepack enable` |
 | Rust | stable | Tauri desktop shell |
 | Xcode CLT / build tools | — | `better-sqlite3`, `sharp` compile natively |
@@ -33,7 +33,7 @@ cd deshia
 pnpm install
 pnpm exec playwright install chromium   # only for e2e
 pnpm db:generate && pnpm db:migrate      # create the local SQLite schema
-pnpm dev                                 # browser dev at http://localhost:3000
+pnpm dev                                 # browser dev at http://127.0.0.1:3000
 pnpm tauri:dev                           # full desktop app (needs Rust)
 ```
 
@@ -76,6 +76,7 @@ dataset ontology lives in `src/schemas`, never in `src/core`.
 pnpm typecheck
 pnpm lint
 pnpm test        # Vitest unit tests (src/**/*.test.ts)
+pnpm test:db     # save/submit on a temporary SQLite file
 pnpm test:e2e    # Playwright (e2e/)
 pnpm ci:check    # exact CI pipeline: frozen install → typecheck → lint → test → build
 ```

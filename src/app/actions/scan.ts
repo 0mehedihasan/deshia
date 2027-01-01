@@ -15,7 +15,8 @@ import { requireUser } from '@/core/auth/session';
  * Recursively scans the workspace's read-only source folder, then imports every
  * newly-seen supported image (deduplicated by content checksum). Re-scanning is
  * safe: images already imported (matched by checksum) are skipped, so dataset
- * indices stay stable and no row is duplicated.
+ * indices stay stable and no row is duplicated. A moved file keeps its row and
+ * only gets its new path.
  */
 
 export interface ScanImportSummary {
@@ -32,7 +33,7 @@ export interface ScanImportSummary {
 
 export async function scanAndImportAction(workspaceId: string): Promise<ScanImportSummary> {
   try {
-    requireUser();
+    await requireUser();
   } catch (err) {
     return {
       ok: false,
@@ -66,49 +67,31 @@ export async function scanAndImportAction(workspaceId: string): Promise<ScanImpo
     const result = await scanDirectory(ws.sourceDir);
 
     // Checksums already imported for this workspace — used to skip re-imports.
-    const existing = new Set(imageRepo.listImages(workspaceId).map((i) => i.checksum));
+    const existingImages = imageRepo.listImages(workspaceId);
+    const existing = new Set(existingImages.map((i) => i.checksum));
+    const importedByChecksum = new Map(existingImages.map((i) => [i.checksum, i]));
+    const scannedChecksums = new Map(result.entries.map((e) => [e.absolutePath, e.checksum]));
 
     let skippedExisting = 0;
-    const imageIdByPath = new Map(
-      imageRepo.listImages(workspaceId).map((image) => [image.originalPath, image.id]),
-    );
-    const duplicateInputs = result.entries.flatMap((entry) => {
-      if (
-        entry.kind !== 'DUPLICATE' ||
-        !entry.duplicateOf ||
-        !entry.extension ||
-        !entry.detectedFormat ||
-        !entry.mimeType ||
-        !entry.width ||
-        !entry.height ||
-        !entry.checksum
-      )
-        return [];
-      const duplicateOfImageId = imageIdByPath.get(entry.duplicateOf) ?? null;
-      // A prior source scan may have imported the canonical file under a different
-      // row/path after relocation. The duplicate record remains useful regardless.
-      return [
-        {
-          workspaceId,
-          duplicateOfImageId,
-          originalFilename: entry.filename,
-          originalPath: entry.absolutePath,
-          extension: entry.extension,
-          detectedFormat: entry.detectedFormat,
-          mimeType: entry.mimeType,
-          colorMode: entry.colorMode ?? null,
-          width: entry.width,
-          height: entry.height,
-          fileSize: entry.fileSize,
-          checksum: entry.checksum,
-          modifiedAt: entry.modifiedAt,
-        },
-      ];
-    });
+    const existingPaths = new Set(existingImages.map((i) => i.originalPath));
     const toInsert = [];
     for (const e of result.entries) {
       if (e.kind === 'DUPLICATE' || e.kind === 'UNSUPPORTED') continue;
       if (e.checksum && existing.has(e.checksum)) {
+        // Known bytes that left their old path: the file was moved or renamed.
+        const known = importedByChecksum.get(e.checksum);
+        if (known && scannedChecksums.get(known.originalPath) !== e.checksum) {
+          imageRepo.relocateImage(known.id, e.absolutePath, e.filename);
+        }
+        if (known?.mediaKind === 'VIDEO' && known.width === 0 && e.width && e.height) {
+          imageRepo.updateVideoProbe(known.id, {
+            width: e.width,
+            height: e.height,
+            durationMs: e.durationMs ?? null,
+            fps: e.fps ?? null,
+            frameCount: e.frameCount ?? null,
+          });
+        }
         skippedExisting += 1;
         continue;
       }
@@ -156,7 +139,8 @@ export async function scanAndImportAction(workspaceId: string): Promise<ScanImpo
           modifiedAt: e.modifiedAt,
         });
       } else if (e.kind === 'ERROR' && e.extension) {
-        if (e.checksum && existing.has(e.checksum)) {
+        // An unreadable file has no checksum, so match it by path on a rescan.
+        if (!e.checksum && existingPaths.has(e.absolutePath)) {
           skippedExisting += 1;
           continue;
         }
@@ -183,6 +167,43 @@ export async function scanAndImportAction(workspaceId: string): Promise<ScanImpo
     }
 
     const inserted = imageRepo.insertImages(toInsert);
+    // After the insert, so a duplicate can point at a canonical file from this same scan.
+    const imageIdByPath = new Map(
+      imageRepo.listImages(workspaceId).map((image) => [image.originalPath, image.id]),
+    );
+    const duplicateInputs = result.entries.flatMap((entry) => {
+      if (
+        entry.kind !== 'DUPLICATE' ||
+        !entry.duplicateOf ||
+        !entry.extension ||
+        !entry.detectedFormat ||
+        !entry.mimeType ||
+        !entry.width ||
+        !entry.height ||
+        !entry.checksum
+      )
+        return [];
+      const duplicateOfImageId = imageIdByPath.get(entry.duplicateOf) ?? null;
+      // A prior source scan may have imported the canonical file under a different
+      // row/path after relocation. The duplicate record remains useful regardless.
+      return [
+        {
+          workspaceId,
+          duplicateOfImageId,
+          originalFilename: entry.filename,
+          originalPath: entry.absolutePath,
+          extension: entry.extension,
+          detectedFormat: entry.detectedFormat,
+          mimeType: entry.mimeType,
+          colorMode: entry.colorMode ?? null,
+          width: entry.width,
+          height: entry.height,
+          fileSize: entry.fileSize,
+          checksum: entry.checksum,
+          modifiedAt: entry.modifiedAt,
+        },
+      ];
+    });
     imageRepo.upsertSourceImageDuplicates(duplicateInputs);
     workspaceRepo.touchWorkspace(workspaceId);
     revalidatePath(`/workspace/${workspaceId}`);
@@ -231,7 +252,7 @@ export type { OutputClassCounts, OutputViewCounts };
 
 export async function scanOutputAction(workspaceId: string): Promise<OutputScanSummary> {
   try {
-    requireUser();
+    await requireUser();
   } catch {
     return {
       ok: false,

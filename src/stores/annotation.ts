@@ -10,7 +10,12 @@ import type {
 } from '@/types/domain';
 import type { Geometry } from '@/core/geometry/types';
 import { clampRedaction } from '@/core/annotation/redaction';
-import { duplicateObject, moveZOrder, type ZOrderMove } from '@/core/annotation/objects';
+import {
+  duplicateObject,
+  fitInsideImage,
+  moveZOrder,
+  type ZOrderMove,
+} from '@/core/annotation/objects';
 
 /**
  * Client-side working annotation state (Zustand).
@@ -55,18 +60,21 @@ interface AnnotationStore {
   past: AnnotationDraft[];
   future: AnnotationDraft[];
 
+  /** Replace the working draft as an undoable, unsaved edit (Reset). */
+  replaceDraft: (draft: AnnotationDraft) => void;
+
   /** Load persisted state (or a fresh blank draft) for an image. */
   loadDraft: (draft: AnnotationDraft) => void;
   loadFromState: (state: AnnotationState) => void;
   reset: () => void;
 
   setClass: (classKey: string | null) => void;
-  setView: (viewKey: string | null) => void;
+  /** Select a view and seed its components' visibility as one undo step. */
+  setView: (viewKey: string | null, visibility?: Record<string, Visibility>) => void;
   setVisibility: (componentKey: string, visibility: Visibility) => void;
 
   addBox: (componentKey: string, box: NormalizedBox, visibility?: Visibility) => string;
   updateBox: (boxId: string, box: NormalizedBox) => void;
-  setBoxComponent: (boxId: string, componentKey: string) => void;
   removeBox: (boxId: string) => void;
   selectBox: (boxId: string | null) => void;
 
@@ -86,8 +94,15 @@ interface AnnotationStore {
   updateObject: (id: string, patch: Partial<AnnotationObject>) => void;
   updateObjectGeometry: (id: string, geometry: Geometry) => void;
   setObjectAttribute: (id: string, key: string, value: AttributeValue) => void;
-  removeObject: (id: string) => void;
-  clearObjects: () => void;
+  /** Patch several objects in one undo step (e.g. renaming a track). */
+  updateObjects: (ids: string[], patch: Partial<AnnotationObject>) => void;
+  /** Remove several objects in one undo step. */
+  removeObjects: (ids: string[]) => void;
+  /**
+   * Make `base` a keyframe at `frameNumber`, starting a track if it has none.
+   * A frame that already holds a keyframe of that track is left as it is.
+   */
+  addKeyframe: (base: AnnotationObject, frameNumber: number) => void;
   setObjectVisibility: (id: string, visible: boolean) => void;
   setObjectLock: (id: string, locked: boolean) => void;
   toggleOccluded: (id: string) => void;
@@ -115,10 +130,12 @@ interface AnnotationStore {
   markError: (message: string) => void;
 }
 
+// Ids are unique across the whole database, but the counter restarts in every window.
+const windowId = Math.random().toString(36).slice(2, 10);
 let idCounter = 0;
 function nextId(prefix: string): string {
   idCounter += 1;
-  return `${prefix}_${Date.now().toString(36)}_${idCounter}`;
+  return `${prefix}_${Date.now().toString(36)}_${windowId}_${idCounter}`;
 }
 
 function nextZOrderLocal(objects: readonly AnnotationObject[], offset = 0): number {
@@ -207,6 +224,7 @@ export const useAnnotationStore = create<AnnotationStore>((set, get) => {
         selectedObjectIds: [],
         selectedRedactionId: null,
         autosave: 'idle',
+        lastSavedAt: null,
         lastError: null,
         past: [],
         future: [],
@@ -234,6 +252,7 @@ export const useAnnotationStore = create<AnnotationStore>((set, get) => {
         selectedObjectIds: [],
         selectedRedactionId: null,
         autosave: 'idle',
+        lastSavedAt: null,
         lastError: null,
         past: [],
         future: [],
@@ -253,10 +272,18 @@ export const useAnnotationStore = create<AnnotationStore>((set, get) => {
         future: [],
       }),
 
+    replaceDraft: (draft) =>
+      mutateDraft(() => cloneDraft(draft), {
+        selectedBoxId: null,
+        selectedObjectId: null,
+        selectedObjectIds: [],
+        selectedRedactionId: null,
+      }),
+
     setClass: (classKey) => {
       // Changing class invalidates the view + components + boxes for the old
-      // view. Redactions are NOT part of the ontology (a face is a face), so
-      // they are deliberately preserved across a class change.
+      // view. Redactions and independent objects do not belong to a class/view,
+      // so they are deliberately preserved across a class change.
       mutateDraft(
         (draft) => ({
           ...draft,
@@ -264,22 +291,20 @@ export const useAnnotationStore = create<AnnotationStore>((set, get) => {
           viewKey: null,
           componentVisibility: {},
           boxes: [],
-          objects: [],
         }),
-        { selectedBoxId: null, selectedObjectId: null },
+        { selectedBoxId: null },
       );
     },
 
-    setView: (viewKey) => {
+    setView: (viewKey, visibility = {}) => {
       mutateDraft(
         (draft) => ({
           ...draft,
           viewKey,
-          componentVisibility: {},
+          componentVisibility: visibility,
           boxes: [],
-          objects: [],
         }),
-        { selectedBoxId: null, selectedObjectId: null },
+        { selectedBoxId: null },
       );
     },
 
@@ -287,6 +312,10 @@ export const useAnnotationStore = create<AnnotationStore>((set, get) => {
       mutateDraft((draft) => ({
         ...draft,
         componentVisibility: { ...draft.componentVisibility, [componentKey]: visibility },
+        // Exports read the box's own visibility, so boxes already drawn must follow.
+        boxes: draft.boxes.map((b) =>
+          b.componentKey === componentKey ? { ...b, visibility, updatedAt: Date.now() } : b,
+        ),
       })),
 
     addBox: (componentKey, box, visibility = 'VISIBLE') => {
@@ -309,14 +338,6 @@ export const useAnnotationStore = create<AnnotationStore>((set, get) => {
       mutateDraft((draft) => ({
         ...draft,
         boxes: draft.boxes.map((b) => (b.id === boxId ? { ...b, box, updatedAt: Date.now() } : b)),
-      })),
-
-    setBoxComponent: (boxId, componentKey) =>
-      mutateDraft((draft) => ({
-        ...draft,
-        boxes: draft.boxes.map((b) =>
-          b.id === boxId ? { ...b, componentKey, updatedAt: Date.now() } : b,
-        ),
       })),
 
     removeBox: (boxId) =>
@@ -354,7 +375,7 @@ export const useAnnotationStore = create<AnnotationStore>((set, get) => {
             },
           ],
         }),
-        { selectedObjectId: id, selectedBoxId: null },
+        { selectedObjectId: id, selectedObjectIds: [id], selectedBoxId: null },
       );
       return id;
     },
@@ -410,13 +431,46 @@ export const useAnnotationStore = create<AnnotationStore>((set, get) => {
         ),
       })),
 
-    removeObject: (id) =>
-      mutateDraft((draft) => ({ ...draft, objects: draft.objects.filter((o) => o.id !== id) }), {
-        selectedObjectId: get().selectedObjectId === id ? null : get().selectedObjectId,
-      }),
+    updateObjects: (ids, patch) =>
+      mutateDraft((draft) => ({
+        ...draft,
+        objects: draft.objects.map((o) =>
+          ids.includes(o.id) ? { ...o, ...patch, id: o.id, updatedAt: Date.now() } : o,
+        ),
+      })),
 
-    clearObjects: () =>
-      mutateDraft((draft) => ({ ...draft, objects: [] }), { selectedObjectId: null }),
+    removeObjects: (ids) => {
+      if (ids.length === 0) return;
+      const selectedObjectIds = get().selectedObjectIds.filter((id) => !ids.includes(id));
+      mutateDraft(
+        (draft) => ({ ...draft, objects: draft.objects.filter((o) => !ids.includes(o.id)) }),
+        { selectedObjectIds, selectedObjectId: selectedObjectIds[0] ?? null },
+      );
+    },
+
+    addKeyframe: (base, frameNumber) => {
+      const draft = get().draft;
+      if (!draft) return;
+      const trackId = base.trackId ?? nextId('track');
+      const objects = draft.objects.map((o) =>
+        o.id === base.id && !o.trackId ? { ...o, trackId, updatedAt: Date.now() } : o,
+      );
+      const existing = objects.find((o) => o.trackId === trackId && o.frameNumber === frameNumber);
+      const now = Date.now();
+      const keyframe = existing ?? {
+        ...base,
+        id: nextId('kf'),
+        trackId,
+        frameNumber,
+        createdAt: now,
+        updatedAt: now,
+      };
+      mutateDraft((d) => ({ ...d, objects: existing ? objects : [...objects, keyframe] }), {
+        selectedObjectId: keyframe.id,
+        selectedObjectIds: [keyframe.id],
+        selectedBoxId: null,
+      });
+    },
 
     setObjectVisibility: (id, visible) => get().updateObject(id, { visible }),
     setObjectLock: (id, locked) => get().updateObject(id, { locked }),
@@ -455,15 +509,18 @@ export const useAnnotationStore = create<AnnotationStore>((set, get) => {
       const selected = draft.objects.filter((o) => ids.includes(o.id));
       if (selected.length === 0) return;
       const now = Date.now();
-      const copies = selected.map((o) => duplicateObject(o, nextId('obj'), 0.02, 0.02, now));
-      mutateDraft((d) => ({
-        ...d,
-        objects: [
-          ...d.objects,
-          ...copies.map((c) => ({ ...c, zOrder: nextZOrderLocal(d.objects) + 1 })),
-        ],
-      }));
-      set({ selectedObjectIds: copies.map((c) => c.id), selectedObjectId: copies[0]?.id ?? null });
+      const copies = selected.map((o, i) => {
+        const copy = duplicateObject(o, nextId('obj'), 0.02, 0.02, now);
+        return {
+          ...copy,
+          geometry: fitInsideImage(copy.geometry, { width: 1, height: 1 }),
+          zOrder: nextZOrderLocal(draft.objects, i),
+        };
+      });
+      mutateDraft((d) => ({ ...d, objects: [...d.objects, ...copies] }), {
+        selectedObjectIds: copies.map((c) => c.id),
+        selectedObjectId: copies[0]!.id,
+      });
     },
 
     addRedaction: (cx, cy, r) => {

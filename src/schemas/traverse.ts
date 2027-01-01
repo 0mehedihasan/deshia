@@ -18,15 +18,6 @@ export function walkNodes(
   }
 }
 
-/** Find a node by its stable id anywhere in the forest. */
-export function findNodeById(roots: readonly SchemaNode[], id: string): SchemaNode | undefined {
-  let found: SchemaNode | undefined;
-  walkNodes(roots, (n) => {
-    if (!found && n.id === id) found = n;
-  });
-  return found;
-}
-
 /** The ancestor-to-node path (breadcrumb), inclusive. Empty if not found. */
 export function nodePath(roots: readonly SchemaNode[], id: string): SchemaNode[] {
   let path: SchemaNode[] = [];
@@ -76,31 +67,10 @@ export function findDuplicateIds(roots: readonly SchemaNode[]): string[] {
   return [...dupes];
 }
 
-/** Maximum nesting depth (roots = depth 1). */
-export function maxDepth(roots: readonly SchemaNode[]): number {
-  let max = 0;
-  walkNodes(roots, (_n, parents) => {
-    max = Math.max(max, parents.length + 1);
-  });
-  return max;
-}
-
-/** Counts for dashboards and sanity checks. */
-export function countNodes(roots: readonly SchemaNode[]): {
-  groups: number;
-  labels: number;
-  total: number;
-} {
-  let groups = 0;
-  let labels = 0;
-  walkNodes(roots, (n) => {
-    if (n.kind === 'group') groups += 1;
-    else labels += 1;
-  });
-  return { groups, labels, total: groups + labels };
-}
-
-/** Convenience: schema-level label flattening. */
-export function schemaLabels(schema: RecursiveSchema): SchemaNode[] {
-  return flattenLabels(schema.roots);
+/**
+ * Every label, archived and disabled ones included: existing objects may still
+ * use them, and dropping one would shift every later class id.
+ */
+export function allLabels(schema: RecursiveSchema): SchemaNode[] {
+  return flattenLabels(schema.roots, { includeArchived: true, includeDisabled: true });
 }

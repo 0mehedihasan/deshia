@@ -70,6 +70,17 @@ export function zoomViewAt(
   };
 }
 
+/** Zoom factor for one wheel event: a mouse notch is a clear step, a trackpad is smooth. */
+export function wheelZoomFactor(e: {
+  deltaY: number;
+  deltaMode: number;
+  ctrlKey: boolean;
+}): number {
+  // Lines instead of pixels (some mice), and a trackpad pinch, report small numbers.
+  const delta = e.deltaY * (e.deltaMode === 1 ? 33 : e.ctrlKey ? 5 : 1);
+  return Math.exp(-Math.max(-100, Math.min(100, delta)) * 0.002);
+}
+
 /** Pan by a stage-pixel delta. */
 export function panView(view: CanvasView, dxStage: number, dyStage: number): CanvasView {
   return { ...view, offsetX: view.offsetX + dxStage, offsetY: view.offsetY + dyStage };

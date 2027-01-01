@@ -11,7 +11,7 @@ An open-source, offline **desktop image-annotation workstation** for building st
 [![License](https://img.shields.io/badge/license-Apache--2.0-3DA639.svg)](LICENSE)
 [![Version](https://img.shields.io/badge/version-0.1.0-4DA3FF.svg)](CHANGELOG.md)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6.svg?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
-[![Next.js](https://img.shields.io/badge/Next.js-14-000000.svg?logo=next.js)](https://nextjs.org)
+[![Next.js](https://img.shields.io/badge/Next.js-15-000000.svg?logo=next.js)](https://nextjs.org)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-FFC131.svg?logo=tauri&logoColor=black)](https://tauri.app)
 [![SQLite](https://img.shields.io/badge/SQLite-Drizzle-003B57.svg?logo=sqlite&logoColor=white)](https://orm.drizzle.team)
 [![GitHub](https://img.shields.io/badge/GitHub-0mehedihasan%2Fdeshia-181717.svg?logo=github)](https://github.com/0mehedihasan/deshia)
@@ -62,7 +62,7 @@ own annotation tool with these patterns.
 
 ## Screenshots
 
-Real UI captures from a local run (dark theme, 1440×900):
+Real UI captures from a local run on drawn sample scenes (dark theme, 1440 px wide):
 
 | Workspace dashboard                                                                            | Component-box annotator                                                                        |
 | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
@@ -90,20 +90,33 @@ More captures: [welcome](docs/screenshots/01-welcome.png) ·
 
 Everything listed here is implemented today. Planned work lives in the [Roadmap](#roadmap).
 
-| Area                          | What it does                                                                                                                                                                                                                                                      |
-| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --- |
-| **Workspaces**                | Point DeshiA at a read-only source folder and an output folder; it validates the paths and scaffolds the full `DeshiA_Output/` tree up front. Rename or delete workspaces — delete is DB-only, so your images and existing output are left untouched on disk.     |
-| **Source scanning**           | Recursive discovery with **SHA-256** checksums, Sharp-read dimensions/metadata, and duplicate / unsupported-format classification. Duplicates are detected by content hash, never by filename.                                                                    |
-| **Hierarchical labeling**     | Dataset → Class → View → Component, entirely resolved from the active schema. Changing the class changes the available views; changing the view changes the available components.                                                                                 |
-| **Bounding boxes**            | A Konva canvas with draw / move / resize, normalized `0..1` storage, and live validation (`0 ≤ xMin < xMax ≤ 1`).                                                                                                                                                 |
-| **Distinct semantic colors**  | A deterministic, perceptually separated, color-blind-aware palette assigned by component key — no two different components in one image ever share a color.                                                                                                       |
-| **Visibility states**         | Each component can be marked `VISIBLE`, `OCCLUDED`, or `NOT_VISIBLE`; the schema decides when a box is required.                                                                                                                                                  |
-| **Privacy face mosaic**       | Hide human faces with a resizable circular tool. Each region is pixelated with a hard, **irreversible mosaic** baked into every exported copy (RAW, ANNOTATED, and visualizations) — source images are never modified, and redactions survive class/view changes. |
-| **Autosave & crash recovery** | Drafts persist continuously inside transactions; an append-only `annotation_events` log makes any interrupted session resumable to exact state.                                                                                                                   |
-| **Multi-format export**       | Submissions write Pascal VOC XML, COCO JSON (plus a dataset-level aggregate), YOLO TXT, CVAT 1.1 XML + ZIP and a native lossless project — plus clean RAW / ANNOTATED copies and a box-rendered preview, through a verified transaction.                          |     |
-| **Progress & inventory**      | A per-workspace dashboard with pending / in-progress / annotated / skipped counts, plus a read-only scan of what actually exists on disk, broken down by class and view.                                                                                          |
-| **Navigation**                | Dataset-order Previous / Next paging and one-click resume of the next pending image.                                                                                                                                                                              |
-| **Desktop app**               | Native folder pickers and a packaged installer (Tauri v2) that runs without a dev server. Fully offline.                                                                                                                                                          |
+| Area                          | What it does                                                                                                                                                                                                                                                                                                       |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Workspaces**                | Point DeshiA at a read-only source folder and an output folder; it validates the paths and scaffolds the full `DeshiA_Output/` tree up front. Rename or delete workspaces — delete is DB-only, so your images and existing output are left untouched on disk. If a folder moves, choose its new place in Settings. |
+| **Source scanning**           | Recursive discovery with **SHA-256** checksums, Sharp-read dimensions/metadata, and duplicate / unsupported-format classification. Duplicates are detected by content hash, never by filename.                                                                                                                     |
+| **Hierarchical labeling**     | Dataset → Class → View → Component, entirely resolved from the active schema. Changing the class changes the available views; changing the view changes the available components.                                                                                                                                  |
+| **Bounding boxes**            | A Konva canvas with draw / move / resize, normalized `0..1` storage, and live validation (`0 ≤ xMin < xMax ≤ 1`).                                                                                                                                                                                                  |
+| **Distinct semantic colors**  | A deterministic, perceptually separated, color-blind-aware palette assigned by component key — no two different components in one image ever share a color.                                                                                                                                                        |
+| **Visibility states**         | Each component can be marked `VISIBLE`, `OCCLUDED`, or `NOT_VISIBLE`; the schema decides when a box is required.                                                                                                                                                                                                   |
+| **Privacy face mosaic**       | Hide human faces with a resizable circular tool. Each region is pixelated with a hard, **irreversible mosaic** baked into every exported copy (RAW, ANNOTATED, and visualizations) — source images are never modified, and redactions survive class/view changes.                                                  |
+| **Autosave & crash recovery** | Drafts persist continuously inside transactions; an append-only `annotation_events` log makes any interrupted session resumable to exact state. Snapshots can be restored from the start screen.                                                                                                                   |
+| **Multi-format export**       | Components mode writes Pascal VOC XML, COCO JSON and YOLO TXT. Objects mode adds CVAT 1.1 XML + ZIP and a lossless native project, and videos export CVAT for video XML. Each submit also writes clean RAW / ANNOTATED copies through a verified transaction. **Export all again** rewrites every annotated image. |
+| **Progress & inventory**      | A dashboard with photo previews, search, a status filter and progress counts, plus a read-only scan of what actually exists on disk, broken down by class and view. Statistics show the key numbers first, then classes, image files and checks.                                                                   |
+| **Navigation**                | Zoom and pan in both modes, side panels that hide to give the photo more room, [keyboard shortcuts](#keyboard-shortcuts), and one-click resume of the next pending image.                                                                                                                                          |
+| **Desktop app**               | Native folder pickers and a packaged installer (Tauri v2) that runs without a dev server. Fully offline.                                                                                                                                                                                                           |
+
+### Keyboard shortcuts
+
+| Key                  | Action                                |
+| -------------------- | ------------------------------------- |
+| `A` / `D`            | Previous / next image                 |
+| `1`–`9`              | Draw that component (Components mode) |
+| `Ctrl/Cmd` + `S`     | Save the draft                        |
+| `Ctrl/Cmd` + `Enter` | Submit                                |
+| `+` / `-` / `F`      | Zoom in / zoom out / fit to screen    |
+| `[` / `]`            | Hide or show the left / right panel   |
+
+The in-app manual lists the rest, including the Objects editor tools.
 
 ## Annotation model
 
@@ -175,7 +188,7 @@ DeshiA_Output/
 
 ### Export formats
 
-Every submitted image produces **all three** annotation formats at once — there is no toggle, so a workspace is ready for any trainer without re-exporting. All three describe the same objects (every box whose component is not `NOT_VISIBLE`) and use the **schema component key** as the class name, so labels are identical across formats.
+In Components mode, every submitted image produces **all three** annotation formats below at once — there is no toggle, so a workspace is ready for any trainer without re-exporting. (Objects mode also writes CVAT 1.1 XML + ZIP and a lossless native project; videos export CVAT for video XML and the native project.) All three describe the same objects (every box whose component is not `NOT_VISIBLE`) and use the **schema component key** as the class name, so labels are identical across formats.
 
 | Format         | File              | Notes                                                                                                              |
 | -------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------ |
@@ -347,7 +360,7 @@ Filesystem  (source images read-only · DeshiA_Output written)
 
 | Layer      | Technology                                                                                                                                             |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Framework  | [Next.js 14](https://nextjs.org) (App Router) · [React 18](https://react.dev)                                                                          |
+| Framework  | [Next.js 15](https://nextjs.org) (App Router) · [React 19](https://react.dev)                                                                          |
 | Language   | [TypeScript 5.6](https://www.typescriptlang.org) — **strict**, no `any`, no enums (`as const` unions)                                                  |
 | UI         | [Tailwind CSS](https://tailwindcss.com) · [shadcn/ui](https://ui.shadcn.com) (Radix) · [Lucide](https://lucide.dev) · [Geist](https://vercel.com/font) |
 | State      | [Zustand](https://zustand-demo.pmnd.rs)                                                                                                                |
@@ -363,7 +376,7 @@ Filesystem  (source images read-only · DeshiA_Output written)
 
 ### Prerequisites
 
-- **Node.js** ≥ 20.11 and **pnpm** 9 (`corepack enable`)
+- **Node.js** ≥ 22 and **pnpm** 9 (`corepack enable`)
 - **Rust** stable + the [Tauri v2 prerequisites](https://tauri.app/start/prerequisites/) — only needed to run or build the desktop shell
 
 ```bash
@@ -376,7 +389,7 @@ pnpm db:generate      # generate SQLite migrations from the Drizzle schema
 ### Run in the browser (fastest inner loop)
 
 ```bash
-pnpm dev              # http://localhost:3000
+pnpm dev              # http://127.0.0.1:3000
 ```
 
 > In plain browser mode the native folder picker is inert by design — type absolute paths directly, or run the desktop shell below for real dialogs.
@@ -399,6 +412,7 @@ pnpm tauri:dev        # native window + folder dialogs, hot-reloads the UI
 | `pnpm lint`                       | ESLint (`next lint`)                              |
 | `pnpm format` / `format:check`    | Prettier write / check                            |
 | `pnpm test` / `test:watch`        | Vitest unit tests                                 |
+| `pnpm test:db`                    | Save/submit tests on a temporary SQLite file      |
 | `pnpm test:e2e`                   | Playwright end-to-end tests                       |
 | `pnpm db:generate` / `db:migrate` | Generate / apply Drizzle migrations               |
 
@@ -409,18 +423,18 @@ deshia/
 ├─ src/
 │  ├─ app/            Next.js routes, layouts, server actions, route handlers
 │  ├─ components/     Reusable UI (incl. components/ui shadcn primitives)
-│  ├─ features/       Screen modules: welcome · dashboard · annotation · settings
+│  ├─ features/       Screen modules: welcome · dashboard · annotation · schema · analytics · settings · auth
 │  ├─ core/           Framework-free domain logic
 │  │  ├─ scanner/       recursive scan, checksum, Sharp metadata, classification
 │  │  ├─ filesystem/    path validation, filename sanitization, output tree
 │  │  ├─ annotation/    schema-driven engine, color palette, bbox math, validation
 │  │  ├─ recovery/      draft detection + resume
-│  │  ├─ exporter/      VOC / COCO / YOLO, label map, visualizations, submission
-│  │  └─ validation/    shared validators
+│  │  ├─ exporter/      VOC / COCO / YOLO / CVAT, label map, visualizations, submission
+│  │  └─ …              analytics, auth, geometry, importer, video
 │  ├─ db/             Drizzle schema, repositories, migrations (server-only)
 │  ├─ schemas/        AnnotationSchema types, Zod validation, built-in Rickshaw schema
 │  ├─ stores/         Zustand client stores (working state, autosave status)
-│  └─ lib/ hooks/ types/ utils/
+│  └─ lib/ types/     Cross-cutting helpers and types
 ├─ src-tauri/         Rust desktop shell (webview, dialogs, Node-sidecar packaging)
 ├─ docs/              Architecture & subsystem documentation
 ├─ e2e/               Playwright specs
@@ -450,10 +464,11 @@ deshia/
 pnpm typecheck        # strict TypeScript
 pnpm lint             # ESLint
 pnpm test             # Vitest unit tests
+pnpm test:db          # save → submit → edit → resubmit on a temporary SQLite file
 pnpm test:e2e         # Playwright: workspace → scan → annotate → save → resume → submit → verify
 ```
 
-Unit tests cover the pure logic: scanning, checksums, schema & annotation validation, bbox normalization, color assignment, filename generation, and VOC / COCO / YOLO / visualization output. The Playwright spec drives the full annotation loop end to end.
+Unit tests cover the pure logic: scanning, checksums, schema & annotation validation, bbox normalization, color assignment, filename generation, and VOC / COCO / YOLO / visualization output. The Playwright specs drive the full annotation loop, the Objects editor, shape editing, and zoom and keyboard shortcuts end to end.
 
 ## Documentation
 
@@ -481,6 +496,7 @@ Implemented:
 - [x] Generalized Objects editor with 8 geometry kinds, attributes and CVAT tools
 - [x] Local schema editor with immutable published versions
 - [x] Video frames, tracks, keyframes and interpolation (ffmpeg optional)
+- [x] Zoom, hideable panels and keyboard shortcuts in both modes
 - [x] Keyboard-first editing, revision restore and explicit crash recovery
 - [x] Privacy face-mosaic and label-driven redaction baked into exported copies
 - [x] Packaged desktop app (Tauri v2 + bundled Node server)

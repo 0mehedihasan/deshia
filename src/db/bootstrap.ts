@@ -1,4 +1,3 @@
-import { isMigrated } from './client';
 import { runMigrations } from './migrate';
 
 /**
@@ -24,16 +23,14 @@ export function ensureDatabaseReady(): void {
   // exactly how the `redactions` column went missing on already-populated DBs.
   try {
     runMigrations();
-  } catch (err) {
-    // Next.js can run server actions concurrently, and dev HMR resets this
-    // module's `ready` flag — so two requests may race into runMigrations().
-    // If the base schema exists now, another caller won the race and the
-    // failure is benign. Otherwise surface the real cause instead of letting
-    // the promise reject unhandled (which would freeze the caller's UI, e.g.
-    // autosave).
-    if (!isMigrated()) {
+  } catch {
+    // Another process may have been migrating at the same moment; then this
+    // second run finds nothing left to do. A real failure fails again.
+    try {
+      runMigrations();
+    } catch (err) {
       throw new Error(
-        `Database initialization failed: ${err instanceof Error ? err.message : String(err)}`,
+        `Database upgrade failed: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
   }

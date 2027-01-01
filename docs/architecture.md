@@ -41,7 +41,7 @@ orchestrated by server actions. See [image-metadata.md](./image-metadata.md).
 ```
 pnpm tauri:dev
   └─ runs `pnpm dev` (Next server on :3000)
-  └─ opens a Tauri window pointed at http://localhost:3000
+  └─ opens a Tauri window pointed at http://127.0.0.1:3000
 ```
 You can also run `pnpm dev` alone and use the app in a browser; native folder
 dialogs fall back to a path input when `DESHIA_E2E=1` or when not inside Tauri

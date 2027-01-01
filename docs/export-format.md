@@ -53,6 +53,10 @@ DeshiA_Output/
   boxes drawn. Boxes are drawn only into `VISUALIZATIONS/`.
 - `ANNOTATED/**/annotations` holds the matching annotation files for each image:
   a `.xml` (VOC), a `.json` (COCO), and a `.txt` (YOLO).
+- An Objects submit writes to `ANNOTATED/objects/all/` and uses its own class
+  list, `ANNOTATED/objects/classes.txt`, because object labels have separate ids.
+- Photos with an EXIF rotation are exported upright, and all coordinates refer to
+  that upright image.
 - `ANNOTATED/classes.txt` is the **single** YOLO class list for the whole
   dataset. Line N (0-based) is YOLO class id N; it is identical no matter which
   class/view folder a label came from.
@@ -295,3 +299,23 @@ only after step 6. Every output path is confined to the output root
 (`assertInside`) before anything is written. After the transaction commits,
 a best-effort cleanup removes any outputs orphaned by a class/view change (see
 "Re-submission" above); it never affects the committed result.
+
+## Video (CVAT for video 1.1)
+
+Submitting a video writes two files to `ANNOTATED/objects/all/annotations/`:
+
+- `objects_<NNN>.xml` — one `<track>` per track (or per untracked object), with
+  keyframes and every interpolated frame. DeshiA never extends a track past its
+  last keyframe, so each visible stretch ends with an `outside="1"` keyframe.
+- `objects_<NNN>.json` — the native project with the exact keyframes.
+
+The video file itself is not copied, and frames are not written as images, so
+there is no VOC, COCO or YOLO output for video. A track must use one label and
+one shape type.
+
+## Writing the export again
+
+**Export all again** on the dashboard rewrites the files of every `ANNOTATED`
+image from the database, for example after the output folder was lost. Images
+with unfinished edits are left alone. It stops with an error, and changes no
+status, when the output folder or a source file is missing.

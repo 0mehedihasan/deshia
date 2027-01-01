@@ -2,32 +2,6 @@ import type { ImageSize } from '@/types/domain';
 import type { Geometry, NormPoint } from '@/core/geometry/types';
 import { distancePx } from '@/core/geometry/distance';
 
-/**
- * CVAT-style vertex snapping. Tolerance is expressed in stage pixels and
- * converted with the current zoom, so snapping feels the same at every scale.
- * The caller passes only visible, unpinned candidate vertices.
- */
-
-/** Snap a normalized point to the nearest candidate within `tolerancePx`. */
-export function snapPoint(
-  point: NormPoint,
-  candidates: readonly NormPoint[],
-  size: ImageSize,
-  tolerancePx: number,
-): { point: NormPoint; snapped: boolean } {
-  let best = -1;
-  let bestDistance = Infinity;
-  for (let i = 0; i < candidates.length; i += 1) {
-    const d = distancePx(point, candidates[i]!, size);
-    if (d <= tolerancePx && d < bestDistance) {
-      best = i;
-      bestDistance = d;
-    }
-  }
-  if (best < 0) return { point, snapped: false };
-  return { point: { ...candidates[best]! }, snapped: true };
-}
-
 /** All vertices of a geometry (empty for single boxes/ellipses). */
 export function geometryVertices(g: Geometry): NormPoint[] {
   switch (g.kind) {

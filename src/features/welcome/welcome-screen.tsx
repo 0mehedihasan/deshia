@@ -2,8 +2,15 @@
 
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
-import { ArrowRight, FolderOpen, Github, Loader2, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { ArrowRight, Github, Loader2, Pencil, Plus, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Panel, PanelBody, PanelHeader, PanelTitle } from '@/components/ui/panel';
 import { ThemeToggle } from '@/components/theme-toggle';
 import { DeshiaLogo } from '@/components/deshia-logo';
@@ -14,6 +21,8 @@ import {
   deleteWorkspaceAction,
   renameWorkspaceAction,
 } from '@/app/actions/workspace';
+import { PathField } from './path-field';
+import { RestoreBackup } from './restore-backup';
 import { DELETE_CONFIRM_WORD } from '@/app/actions/workspace-constants';
 
 export interface WorkspaceSummary {
@@ -26,73 +35,6 @@ export interface WorkspaceSummary {
 }
 
 const GITHUB_URL = 'https://github.com/0mehedihasan/deshia';
-
-function PathField(props: {
-  label: string;
-  value: string;
-  placeholder: string;
-  nativeBrowse: boolean;
-  onChange: (v: string) => void;
-  onBrowse: () => void;
-}) {
-  return (
-    <label className="block">
-      <span className="metric-label mb-1.5 block">{props.label}</span>
-      <div className="flex gap-2">
-        <input
-          value={props.value}
-          onChange={(e) => props.onChange(e.target.value)}
-          placeholder={props.placeholder}
-          spellCheck={false}
-          className="h-9 flex-1 rounded border border-border-strong bg-bg px-3 font-mono text-meta-lg text-text placeholder:text-muted focus:border-primary focus:outline-none"
-        />
-        <Button
-          variant="secondary"
-          size="md"
-          onClick={props.onBrowse}
-          disabled={!props.nativeBrowse}
-          title={
-            props.nativeBrowse
-              ? 'Browse for a folder'
-              : 'The native folder picker is only available in the DeshiA desktop app. In a browser, type or paste an absolute path.'
-          }
-        >
-          <FolderOpen size={15} />
-          Browse
-        </Button>
-      </div>
-    </label>
-  );
-}
-
-/**
- * Lightweight modal shell (no dialog primitive exists in components/ui). Renders
- * a centered panel over a scrim, closes on Escape or backdrop click, and labels
- * itself for assistive tech.
- */
-function Overlay(props: { label: string; onClose: () => void; children: React.ReactNode }) {
-  React.useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') props.onClose();
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [props]);
-
-  return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={props.label}
-      className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) props.onClose();
-      }}
-    >
-      {props.children}
-    </div>
-  );
-}
 
 export function WelcomeScreen({ workspaces }: { workspaces: WorkspaceSummary[] }) {
   const router = useRouter();
@@ -194,9 +136,13 @@ export function WelcomeScreen({ workspaces }: { workspaces: WorkspaceSummary[] }
   const submit = () => {
     setError(null);
     startTransition(async () => {
-      const res = await createWorkspaceAction({ name, sourceDir, outputDir });
-      if (res.ok) router.push(`/workspace/${res.workspaceId}`);
-      else setError(res.error);
+      try {
+        const res = await createWorkspaceAction({ name, sourceDir, outputDir });
+        if (res.ok) router.push(`/workspace/${res.workspaceId}`);
+        else setError(res.error);
+      } catch (e) {
+        setError(`Could not create the workspace: ${(e as Error).message}`);
+      }
     });
   };
 
@@ -232,62 +178,77 @@ export function WelcomeScreen({ workspaces }: { workspaces: WorkspaceSummary[] }
             <PanelTitle>New workspace</PanelTitle>
             <Plus size={16} className="text-muted" />
           </PanelHeader>
-          <PanelBody className="space-y-4">
-            <label className="block">
-              <span className="metric-label mb-1.5 block">Name</span>
-              <input
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Rickshaw dataset"
-                className="h-9 w-full rounded border border-border-strong bg-bg px-3 text-body text-text placeholder:text-muted focus:border-primary focus:outline-none"
-              />
-            </label>
-            <PathField
-              label="Source image folder (read-only)"
-              value={sourceDir}
-              placeholder="/path/to/source/images"
-              nativeBrowse={nativeBrowse}
-              onChange={setSourceDir}
-              onBrowse={() => void browse(setSourceDir, 'Select source image folder')}
-            />
-            <PathField
-              label="Output folder (DeshiA_Output is created here)"
-              value={outputDir}
-              placeholder="/path/to/output"
-              nativeBrowse={nativeBrowse}
-              onChange={setOutputDir}
-              onBrowse={() => void browse(setOutputDir, 'Select output folder')}
-            />
-
-            {!nativeBrowse && (
-              <p className="text-meta text-muted">
-                Running in a browser — type absolute folder paths. The native picker is available in
-                the desktop app.
-              </p>
-            )}
-            {error && (
-              <p className="border-error/30 bg-error/10 whitespace-pre-line rounded border px-3 py-2 text-meta-lg text-error">
-                {error}
-              </p>
-            )}
-
-            <Button
-              variant="primary"
-              size="lg"
-              className="w-full"
-              onClick={submit}
-              disabled={pending}
+          <PanelBody>
+            <form
+              className="space-y-4"
+              onSubmit={(e) => {
+                e.preventDefault();
+                submit();
+              }}
             >
-              {pending ? <Loader2 size={16} className="animate-spin" /> : <ArrowRight size={16} />}
-              Create workspace
-            </Button>
+              <label className="block">
+                <span className="metric-label mb-1.5 block">Name</span>
+                <input
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Rickshaw dataset"
+                  className="h-9 w-full rounded border border-border-strong bg-bg px-3 text-body text-text placeholder:text-muted focus:border-primary focus:outline-none"
+                />
+              </label>
+              <PathField
+                label="Source image folder (read-only)"
+                value={sourceDir}
+                placeholder="/path/to/source/images"
+                nativeBrowse={nativeBrowse}
+                onChange={setSourceDir}
+                onBrowse={() => void browse(setSourceDir, 'Select source image folder')}
+              />
+              <PathField
+                label="Output folder (DeshiA_Output is created here)"
+                value={outputDir}
+                placeholder="/path/to/output"
+                nativeBrowse={nativeBrowse}
+                onChange={setOutputDir}
+                onBrowse={() => void browse(setOutputDir, 'Select output folder')}
+              />
+
+              {!nativeBrowse && (
+                <p className="text-meta text-muted">
+                  Running in a browser — type absolute folder paths. The native picker is available
+                  in the desktop app.
+                </p>
+              )}
+              {error && (
+                <p className="whitespace-pre-line rounded border border-error/30 bg-error/10 px-3 py-2 text-meta-lg text-error">
+                  {error}
+                </p>
+              )}
+
+              <Button
+                variant="primary"
+                size="lg"
+                type="submit"
+                className="w-full"
+                disabled={pending}
+              >
+                {pending ? (
+                  <Loader2 size={16} className="animate-spin" />
+                ) : (
+                  <ArrowRight size={16} />
+                )}
+                Create workspace
+              </Button>
+            </form>
           </PanelBody>
         </Panel>
 
         <Panel className="animate-slide-up">
           <PanelHeader>
             <PanelTitle>Open existing</PanelTitle>
-            <span className="text-meta text-muted">{workspaces.length} total</span>
+            <div className="flex items-center gap-3">
+              <RestoreBackup nativeBrowse={nativeBrowse} />
+              <span className="text-meta text-muted">{workspaces.length} total</span>
+            </div>
           </PanelHeader>
           <PanelBody>
             {workspaces.length === 0 ? (
@@ -302,7 +263,7 @@ export function WelcomeScreen({ workspaces }: { workspaces: WorkspaceSummary[] }
                       <button
                         type="button"
                         onClick={() => router.push(`/workspace/${w.id}`)}
-                        className="flex min-w-0 flex-1 items-center justify-between rounded-lg px-3 py-2.5 text-left focus:outline-none"
+                        className="flex min-w-0 flex-1 items-center justify-between rounded-lg px-3 py-2.5 text-left"
                       >
                         <span className="min-w-0">
                           <span className="block truncate text-body font-medium text-text">
@@ -332,7 +293,7 @@ export function WelcomeScreen({ workspaces }: { workspaces: WorkspaceSummary[] }
                           onClick={() => openDelete(w)}
                           title="Delete workspace"
                           aria-label={`Delete ${w.name}`}
-                          className="hover:bg-error/10 grid h-8 w-8 place-items-center rounded text-muted transition-colors hover:text-error focus:outline-none focus:ring-1 focus:ring-error"
+                          className="grid h-8 w-8 place-items-center rounded text-muted transition-colors hover:bg-error/10 hover:text-error focus:outline-none focus:ring-1 focus:ring-error"
                         >
                           <Trash2 size={15} />
                         </button>
@@ -349,20 +310,12 @@ export function WelcomeScreen({ workspaces }: { workspaces: WorkspaceSummary[] }
       <AppFooter />
 
       {renameTarget && (
-        <Overlay label="Rename workspace" onClose={busy ? () => {} : closeModals}>
-          <Panel className="w-full max-w-md animate-slide-up">
-            <PanelHeader>
-              <PanelTitle>Rename workspace</PanelTitle>
-              <button
-                type="button"
-                onClick={closeModals}
-                aria-label="Close"
-                className="text-muted transition-colors hover:text-text"
-              >
-                <X size={16} />
-              </button>
-            </PanelHeader>
-            <PanelBody className="space-y-4">
+        <Dialog open onOpenChange={() => !busy && closeModals()}>
+          <DialogContent aria-describedby={undefined}>
+            <DialogHeader>
+              <DialogTitle>Rename workspace</DialogTitle>
+            </DialogHeader>
+            <div className="mt-4 space-y-4">
               <label className="block">
                 <span className="metric-label mb-1.5 block">Name</span>
                 <input
@@ -374,7 +327,7 @@ export function WelcomeScreen({ workspaces }: { workspaces: WorkspaceSummary[] }
                 />
               </label>
               {modalError && (
-                <p className="border-error/30 bg-error/10 whitespace-pre-line rounded border px-3 py-2 text-meta-lg text-error">
+                <p className="whitespace-pre-line rounded border border-error/30 bg-error/10 px-3 py-2 text-meta-lg text-error">
                   {modalError}
                 </p>
               )}
@@ -391,30 +344,22 @@ export function WelcomeScreen({ workspaces }: { workspaces: WorkspaceSummary[] }
                   Save
                 </Button>
               </div>
-            </PanelBody>
-          </Panel>
-        </Overlay>
+            </div>
+          </DialogContent>
+        </Dialog>
       )}
 
       {deleteTarget && (
-        <Overlay label="Delete workspace" onClose={busy ? () => {} : closeModals}>
-          <Panel className="w-full max-w-md animate-slide-up">
-            <PanelHeader>
-              <PanelTitle>Delete workspace</PanelTitle>
-              <button
-                type="button"
-                onClick={closeModals}
-                aria-label="Close"
-                className="text-muted transition-colors hover:text-text"
-              >
-                <X size={16} />
-              </button>
-            </PanelHeader>
-            <PanelBody className="space-y-4">
-              <p className="text-body text-text-secondary">
+        <Dialog open onOpenChange={() => !busy && closeModals()}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Delete workspace</DialogTitle>
+              <DialogDescription>
                 Remove <span className="font-medium text-text">{deleteTarget.name}</span> and its
                 annotation records from DeshiA.
-              </p>
+              </DialogDescription>
+            </DialogHeader>
+            <div className="mt-4 space-y-4">
               <p className="rounded border border-border bg-bg px-3 py-2 text-meta-lg text-text-secondary">
                 Your files are kept. The read-only source images and everything already written to{' '}
                 <span className="font-mono text-text">DeshiA_Output</span> stay on disk — only the
@@ -435,7 +380,7 @@ export function WelcomeScreen({ workspaces }: { workspaces: WorkspaceSummary[] }
                 />
               </label>
               {modalError && (
-                <p className="border-error/30 bg-error/10 whitespace-pre-line rounded border px-3 py-2 text-meta-lg text-error">
+                <p className="whitespace-pre-line rounded border border-error/30 bg-error/10 px-3 py-2 text-meta-lg text-error">
                   {modalError}
                 </p>
               )}
@@ -452,9 +397,9 @@ export function WelcomeScreen({ workspaces }: { workspaces: WorkspaceSummary[] }
                   Delete workspace
                 </Button>
               </div>
-            </PanelBody>
-          </Panel>
-        </Overlay>
+            </div>
+          </DialogContent>
+        </Dialog>
       )}
     </main>
   );

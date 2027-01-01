@@ -39,7 +39,7 @@ export interface RedactionComposite {
  * bad circle is skipped rather than failing the whole export.
  */
 export async function buildRedactionComposites(
-  srcPath: string,
+  srcPath: string | Buffer,
   size: ImageSize,
   circles: RedactionCircle[],
 ): Promise<RedactionComposite[]> {

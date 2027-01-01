@@ -1,3 +1,4 @@
+import { stat } from 'node:fs/promises';
 import path from 'node:path';
 
 /**
@@ -14,6 +15,14 @@ import path from 'node:path';
 export const OUTPUT_ROOT_DIRNAME = 'DeshiA_Output';
 
 export type Segment = 'RAW' | 'ANNOTATED' | 'VISUALIZATIONS';
+
+export async function isDirectory(p: string): Promise<boolean> {
+  try {
+    return (await stat(p)).isDirectory();
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Resolve the DeshiA_Output root inside the user-chosen output directory.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseSchemaJson, validateSchema } from '@/schemas/validate';
+import { validateSchema } from '@/schemas/validate';
 import { RICKSHAW_SCHEMA } from '@/schemas/rickshaw';
 
 describe('schema validation', () => {
@@ -46,8 +46,20 @@ describe('schema validation', () => {
               key: 'v',
               label: 'V',
               components: [
-                { key: 'c', label: 'C', required: true, box: 'required', allowedVisibilities: ['VISIBLE'] },
-                { key: 'c', label: 'C2', required: true, box: 'required', allowedVisibilities: ['VISIBLE'] },
+                {
+                  key: 'c',
+                  label: 'C',
+                  required: true,
+                  box: 'required',
+                  allowedVisibilities: ['VISIBLE'],
+                },
+                {
+                  key: 'c',
+                  label: 'C2',
+                  required: true,
+                  box: 'required',
+                  allowedVisibilities: ['VISIBLE'],
+                },
               ],
             },
           ],
@@ -66,16 +78,5 @@ describe('schema validation', () => {
       classes: [{ key: 'a', label: 'A', views: [{ key: 'v', label: 'V', components: [] }] }],
     });
     expect(r.ok).toBe(false);
-  });
-
-  it('parseSchemaJson reports invalid JSON without throwing', () => {
-    const r = parseSchemaJson('{ not json');
-    expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.errors[0]).toMatch(/invalid JSON/);
-  });
-
-  it('parseSchemaJson round-trips a valid schema', () => {
-    const r = parseSchemaJson(JSON.stringify(RICKSHAW_SCHEMA));
-    expect(r.ok).toBe(true);
   });
 });

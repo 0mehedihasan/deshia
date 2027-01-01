@@ -1,4 +1,4 @@
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { exportJobs, type ExportJobRow } from '@/db/schema';
 import type { ExportFormat } from '@/types/domain';
@@ -43,15 +43,6 @@ export function markExportFailed(id: string, error: string): void {
     .run();
 }
 
-export function listExportJobs(workspaceId: string): ExportJobRow[] {
-  return db
-    .select()
-    .from(exportJobs)
-    .where(eq(exportJobs.workspaceId, workspaceId))
-    .orderBy(desc(exportJobs.createdAt))
-    .all();
-}
-
 /**
  * The most recent SUCCEEDED export for an image, with its written relative
  * paths already parsed. Used to detect orphaned outputs when an image is
@@ -66,7 +57,8 @@ export function latestSucceededExportForImage(
     .select()
     .from(exportJobs)
     .where(and(eq(exportJobs.imageId, imageId), eq(exportJobs.status, 'SUCCEEDED')))
-    .orderBy(desc(exportJobs.createdAt))
+    // Insertion order: `createdAt` only has whole seconds.
+    .orderBy(desc(sql`rowid`))
     .get();
   if (!row) return null;
   let outputs: string[] = [];

@@ -127,23 +127,3 @@ export type Geometry =
 
 /** Smallest normalized extent accepted on an axis (guards degenerate shapes). */
 export const MIN_NORMALIZED_EXTENT = 1e-4;
-
-/** Narrowing helpers (handy at call sites and in tests). */
-export function isRotatedBox(g: Geometry): g is RotatedBoxGeometry {
-  return g.kind === 'rotated_box';
-}
-export function isPolygon(g: Geometry): g is PolygonGeometry {
-  return g.kind === 'polygon';
-}
-export function isPolyline(g: Geometry): g is PolylineGeometry {
-  return g.kind === 'polyline';
-}
-export function isPoints(g: Geometry): g is PointsGeometry {
-  return g.kind === 'points';
-}
-export function isEllipse(g: Geometry): g is EllipseGeometry {
-  return g.kind === 'ellipse';
-}
-export function isCuboid(g: Geometry): g is CuboidGeometry {
-  return g.kind === 'cuboid';
-}

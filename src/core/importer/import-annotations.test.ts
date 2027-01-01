@@ -1,3 +1,4 @@
+import type { AttributeDef } from '@/schemas/attributes';
 import { describe, expect, it } from 'vitest';
 import {
   importCoco,
@@ -7,8 +8,13 @@ import {
   importYolo,
   resolveLabel,
   toAnnotationObject,
+  typedAttributes,
 } from './import-annotations';
 import { createObject, serializeObjects } from '@/core/annotation/objects';
+import { generateCvatXmlForObjects } from '@/core/exporter/object-formats';
+import { cuboidFromBox } from '@/core/geometry/extended-shapes';
+import { GEOMETRY_KINDS, type Geometry } from '@/core/geometry/types';
+import { createEmptyRecursiveSchema, createLabel } from '@/schemas/nodes';
 
 const size = { width: 1000, height: 500 };
 
@@ -51,13 +57,44 @@ describe('annotation importers', () => {
     });
   });
 
-  it('imports CVAT rectangles, rotation and polygons', () => {
-    const xml = `<annotation><object><name>car</name><occluded>1</occluded><rect><xmin>100</xmin><ymin>50</ymin><xmax>300</xmax><ymax>250</ymax><rotation>90</rotation></rect></object><object><name>road</name><polygon><points>0,0;100,0;100,100</points></polygon></object></annotation>`;
-    const items = importCvat(xml, size);
-    expect(items).toHaveLength(2);
-    expect(items[0]?.geometry.kind).toBe('rotated_box');
-    expect(items[0]?.occluded).toBe(true);
-    expect(items[1]?.geometry.kind).toBe('polygon');
+  it('round-trips every geometry kind through CVAT 1.1 XML', () => {
+    const schema = createEmptyRecursiveSchema('Test');
+    schema.roots = [createLabel('A & "B"', [...GEOMETRY_KINDS], { id: 'lbl' })];
+    const p = (x: number, y: number) => ({ x, y });
+    const geometries: Geometry[] = [
+      box(),
+      { kind: 'rotated_box', cx: 0.5, cy: 0.5, w: 0.2, h: 0.1, angle: 30 },
+      { kind: 'ellipse', cx: 0.5, cy: 0.5, rx: 0.2, ry: 0.1, angle: 15 },
+      { kind: 'polygon', points: [p(0, 0), p(0.1, 0), p(0.1, 0.2)] },
+      { kind: 'polyline', points: [p(0, 0), p(0.1, 0.2)] },
+      { kind: 'point', point: p(0.4, 0.4) },
+      { kind: 'points', points: [p(0.1, 0.1), p(0.2, 0.2)] },
+      cuboidFromBox(0.1, 0.3, 0.5, 0.7),
+    ];
+    const objects = geometries.map((geometry, i) => ({
+      ...createObject({ id: `o${i}`, labelId: 'lbl', labelName: 'x', geometry, zOrder: i }),
+      occluded: true,
+      attributes: { note: '<1>' },
+    }));
+    const items = importCvat(
+      generateCvatXmlForObjects({ fileName: 'a.jpg', size, objects, schema }),
+      size,
+    );
+    expect(items).toHaveLength(geometries.length);
+    items.forEach((item, i) => {
+      const got = JSON.stringify(item.geometry, (_k, v: unknown) =>
+        typeof v === 'number' ? Math.round(v * 1000) / 1000 : v,
+      );
+      const want = JSON.stringify(geometries[i], (_k, v: unknown) =>
+        typeof v === 'number' ? Math.round(v * 1000) / 1000 : v,
+      );
+      expect(JSON.parse(got)).toEqual(JSON.parse(want));
+      expect(item).toMatchObject({
+        labelRef: 'A & "B"',
+        occluded: true,
+        attributes: { note: '<1>' },
+      });
+    });
   });
 
   it('round-trips the native project format and resolves labels', () => {
@@ -88,6 +125,21 @@ describe('annotation importers', () => {
     expect(made.occluded).toBe(true);
     expect(made.trackId).toBe('t1');
     expect(serializeObjects([made])).toContain('"id":"new"');
+  });
+
+  it('gives text attributes the type the schema declares', () => {
+    const def = (key: string, type: AttributeDef['type']): AttributeDef => ({
+      id: key,
+      key,
+      label: key,
+      type,
+    });
+    expect(
+      typedAttributes(
+        [def('n', 'integer'), def('b', 'boolean'), def('m', 'multi_choice'), def('t', 'text')],
+        { n: '4', b: 'false', m: 'x, y', t: '5' },
+      ),
+    ).toEqual({ n: 4, b: false, m: ['x', 'y'], t: '5' });
   });
 });
 

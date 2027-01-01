@@ -1,14 +1,17 @@
 'use client';
 
 import * as React from 'react';
+import { useRouter } from 'next/navigation';
 import { Archive, FolderOpen } from 'lucide-react';
 import { Panel, PanelBody, PanelHeader, PanelTitle } from '@/components/ui/panel';
+import { withVersion } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { WorkspaceTopBar } from '@/components/workspace-top-bar';
 import { AppFooter } from '@/components/app-footer';
 import { selectDirectory } from '@/lib/native-dialog';
 import { backupWorkspaceAction } from '@/app/actions/backup';
+import { changeWorkspaceFoldersAction } from '@/app/actions/workspace';
 
 interface ComponentSummary {
   key: string;
@@ -37,16 +40,17 @@ interface WorkspaceInfo {
   name: string;
   sourceDir: string;
   outputDir: string;
-  schemaId: string;
+  schemaName: string;
   schemaVersion: number;
 }
 
-const EXPORT_FORMATS: Array<{ label: string; status: 'ready' | 'declared' }> = [
-  { label: 'Pascal VOC XML', status: 'ready' },
-  { label: 'COCO JSON', status: 'ready' },
-  { label: 'YOLO TXT', status: 'ready' },
-  { label: 'CVAT 1.1 XML (objects)', status: 'ready' },
-  { label: 'Native project JSON', status: 'ready' },
+const EXPORT_FORMATS = [
+  'Pascal VOC XML',
+  'COCO JSON',
+  'YOLO TXT',
+  'CVAT 1.1 XML (objects)',
+  'CVAT video XML (video)',
+  'Native project JSON (objects)',
 ];
 
 function boxTone(box: ComponentSummary['box']) {
@@ -63,6 +67,30 @@ export function Settings({
   const [backupDir, setBackupDir] = React.useState('');
   const [backupStatus, setBackupStatus] = React.useState<string | null>(null);
   const [backupBusy, setBackupBusy] = React.useState(false);
+
+  const router = useRouter();
+  const [sourceDir, setSourceDir] = React.useState(workspace.sourceDir);
+  const [outputDir, setOutputDir] = React.useState(workspace.outputDir);
+  const [folderStatus, setFolderStatus] = React.useState<{ ok: boolean; text: string } | null>(
+    null,
+  );
+  const [foldersBusy, setFoldersBusy] = React.useState(false);
+  const foldersChanged =
+    sourceDir.trim() !== workspace.sourceDir || outputDir.trim() !== workspace.outputDir;
+
+  const saveFolders = async () => {
+    setFoldersBusy(true);
+    setFolderStatus(null);
+    try {
+      const res = await changeWorkspaceFoldersAction({ id: workspace.id, sourceDir, outputDir });
+      setFolderStatus({ ok: res.ok, text: res.ok ? res.message : res.error });
+      if (res.ok) router.refresh();
+    } catch (err) {
+      setFolderStatus({ ok: false, text: (err as Error).message });
+    } finally {
+      setFoldersBusy(false);
+    }
+  };
 
   const runBackup = async () => {
     setBackupBusy(true);
@@ -90,19 +118,71 @@ export function Settings({
             <dl className="grid gap-x-6 gap-y-2 text-meta-lg sm:grid-cols-[160px_minmax(0,1fr)]">
               <dt className="text-muted">Name</dt>
               <dd className="text-text">{workspace.name}</dd>
-              <dt className="text-muted">Source folder</dt>
-              <dd className="break-all font-mono text-text-secondary">{workspace.sourceDir}</dd>
-              <dt className="text-muted">Output folder</dt>
-              <dd className="break-all font-mono text-text-secondary">{workspace.outputDir}</dd>
               <dt className="text-muted">Schema</dt>
               <dd className="font-mono text-text-secondary">
-                {workspace.schemaId} v{workspace.schemaVersion}
+                {withVersion(workspace.schemaName, workspace.schemaVersion)}
               </dd>
             </dl>
-            <p className="mt-3 text-meta text-muted">
-              Source and schema are fixed for a workspace to keep dataset indices and exports
-              reproducible. Create a new workspace to annotate a different source or schema.
+            <p className="mt-3 text-meta text-muted">Change the labels on the Schemas page.</p>
+          </PanelBody>
+        </Panel>
+
+        <Panel>
+          <PanelHeader>
+            <PanelTitle>Folders</PanelTitle>
+          </PanelHeader>
+          <PanelBody className="space-y-3">
+            <p className="text-meta text-muted">
+              Moved your folders? Choose where they are now. Photos are matched by content, so
+              annotations stay on the right photo. No files are moved or changed.
             </p>
+            {(
+              [
+                ['Source folder', sourceDir, setSourceDir],
+                ['Output folder', outputDir, setOutputDir],
+              ] as const
+            ).map(([label, value, setValue]) => (
+              <div key={label} className="flex flex-wrap items-center gap-2">
+                <span className="w-28 text-meta-lg text-muted">{label}</span>
+                <input
+                  className="min-w-[18rem] flex-1 rounded-md border border-border-strong bg-elevated px-2.5 py-1.5 font-mono text-meta text-text"
+                  value={value}
+                  onChange={(e) => setValue(e.target.value)}
+                  aria-label={label}
+                />
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={async () => {
+                    try {
+                      const picked = await selectDirectory(`Choose the ${label.toLowerCase()}`);
+                      if (picked) setValue(picked);
+                    } catch (err) {
+                      setFolderStatus({ ok: false, text: (err as Error).message });
+                    }
+                  }}
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  Browse
+                </Button>
+              </div>
+            ))}
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => void saveFolders()}
+              disabled={foldersBusy || !foldersChanged}
+            >
+              {foldersBusy ? 'Checking photos…' : 'Save folders'}
+            </Button>
+            {folderStatus && (
+              <p
+                role={folderStatus.ok ? 'status' : 'alert'}
+                className={`whitespace-pre-line break-words text-meta ${folderStatus.ok ? 'text-success' : 'text-error'}`}
+              >
+                {folderStatus.text}
+              </p>
+            )}
           </PanelBody>
         </Panel>
 
@@ -113,8 +193,8 @@ export function Settings({
           <PanelBody className="space-y-3">
             <p className="text-meta text-muted">
               Copy the checkpointed database and this workspace&apos;s output tree into a portable
-              folder with a checksum manifest. The live database is never overwritten; restoring is
-              a manual step performed with DeshiA closed.
+              folder with a checksum manifest. To use it, choose “Restore a backup” on the start
+              screen.
             </p>
             <div className="flex flex-wrap items-center gap-2">
               <input
@@ -122,13 +202,18 @@ export function Settings({
                 value={backupDir}
                 onChange={(e) => setBackupDir(e.target.value)}
                 placeholder="Absolute folder for the snapshot"
+                aria-label="Snapshot folder"
               />
               <Button
                 size="sm"
                 variant="secondary"
                 onClick={async () => {
-                  const picked = await selectDirectory('Choose a backup folder');
-                  if (picked) setBackupDir(picked);
+                  try {
+                    const picked = await selectDirectory('Choose a backup folder');
+                    if (picked) setBackupDir(picked);
+                  } catch (err) {
+                    setBackupStatus(`Could not open the folder picker: ${(err as Error).message}`);
+                  }
                 }}
               >
                 <FolderOpen className="h-3.5 w-3.5" />
@@ -156,20 +241,21 @@ export function Settings({
           </PanelHeader>
           <PanelBody className="space-y-3">
             <div className="flex flex-wrap gap-2">
-              {EXPORT_FORMATS.map((f) => (
-                <Badge key={f.label} tone={f.status === 'ready' ? 'success' : 'muted'}>
-                  {f.label} — {f.status === 'ready' ? 'available' : 'planned'}
+              {EXPORT_FORMATS.map((name) => (
+                <Badge key={name} tone="success">
+                  {name}
                 </Badge>
               ))}
             </div>
             <p className="text-meta text-muted">
-              Every submission writes all three formats side by side under{' '}
-              <span className="font-mono">ANNOTATED/&lt;class&gt;/&lt;view&gt;/annotations/</span>:
-              a Pascal VOC <span className="font-mono">.xml</span>, a self-contained COCO{' '}
-              <span className="font-mono">.json</span>, and a YOLO{' '}
-              <span className="font-mono">.txt</span>. A dataset-level{' '}
-              <span className="font-mono">classes.txt</span> (YOLO class ids) is kept at the{' '}
-              <span className="font-mono">ANNOTATED/</span> root, consistent across every folder.
+              A Components submit writes VOC <span className="font-mono">.xml</span>, COCO{' '}
+              <span className="font-mono">.json</span> and YOLO{' '}
+              <span className="font-mono">.txt</span> to{' '}
+              <span className="font-mono">ANNOTATED/&lt;class&gt;/&lt;view&gt;/annotations/</span>,
+              with YOLO class ids in <span className="font-mono">ANNOTATED/classes.txt</span>. An
+              Objects submit writes every format above to{' '}
+              <span className="font-mono">ANNOTATED/objects/all/annotations/</span>, with its own{' '}
+              <span className="font-mono">ANNOTATED/objects/classes.txt</span>.
             </p>
           </PanelBody>
         </Panel>

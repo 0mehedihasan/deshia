@@ -1,7 +1,8 @@
 import type { AnnotationObject, AttributeValue, GeometryType } from '@/types/domain';
 import type { ImageSize } from '@/types/domain';
 import type { Geometry, NormPoint } from '@/core/geometry/types';
-import { isValidNormalizedBox } from './bbox';
+import { geometryBounds } from '@/core/geometry/convert';
+import { clamp01, isValidNormalizedBox } from './bbox';
 import {
   isValidEllipse,
   isValidCuboid,
@@ -85,21 +86,6 @@ export function isValidGeometry(g: Geometry): boolean {
     default:
       return false;
   }
-}
-
-/** Translate a geometry kind from the schema/DB vocabulary, if allowed. */
-export function geometryKindFromType(type: GeometryType): Geometry['kind'] | null {
-  const map: Record<GeometryType, Geometry['kind']> = {
-    RECTANGLE: 'box',
-    ROTATED_BOX: 'rotated_box',
-    POLYGON: 'polygon',
-    POLYLINE: 'polyline',
-    POINT: 'point',
-    POINTS: 'points',
-    ELLIPSE: 'ellipse',
-    CUBOID: 'cuboid',
-  };
-  return map[type] ?? null;
 }
 
 /**
@@ -254,6 +240,36 @@ export function offsetGeometry(g: Geometry, dx: number, dy: number): Geometry {
       return moveCuboid(g, dx, dy);
     default:
       return g;
+  }
+}
+
+/** Shift a geometry back inside the image; if it is larger than the image, clip it. */
+export function fitInsideImage(g: Geometry, size: ImageSize): Geometry {
+  const shift = (min: number, max: number) => (min < 0 ? -min : max > 1 ? 1 - max : 0);
+  const b = geometryBounds(g, size);
+  const moved = offsetGeometry(g, shift(b.xMin, b.xMax), shift(b.yMin, b.yMax));
+  const clip = (p: NormPoint) => ({ x: clamp01(p.x), y: clamp01(p.y) });
+  switch (moved.kind) {
+    case 'box': {
+      const { xMin, yMin, xMax, yMax } = moved.box;
+      return {
+        kind: 'box',
+        box: {
+          xMin: clamp01(xMin),
+          yMin: clamp01(yMin),
+          xMax: clamp01(xMax),
+          yMax: clamp01(yMax),
+        },
+      };
+    }
+    case 'rotated_box':
+    case 'ellipse':
+      // Clipping would change the shape; these only need their centre inside.
+      return { ...moved, cx: clamp01(moved.cx), cy: clamp01(moved.cy) };
+    case 'point':
+      return { kind: 'point', point: clip(moved.point) };
+    default:
+      return { ...moved, points: moved.points.map(clip) };
   }
 }
 
@@ -472,37 +488,4 @@ export function parseObjects(json: string | null | undefined): AnnotationObject[
   } catch {
     return [];
   }
-}
-
-/** Bounding box of an object in normalized coordinates (for hit-test/culling). */
-export function objectBounds(obj: AnnotationObject, size: ImageSize) {
-  const g = obj.geometry;
-  // Import kept local to avoid a cycle through convert.ts → extended-shapes.
-  if (g.kind === 'box') return g.box;
-  if (g.kind === 'ellipse') {
-    const rad = (g.angle * Math.PI) / 180;
-    const c = Math.abs(Math.cos(rad));
-    const s = Math.abs(Math.sin(rad));
-    const w = g.rx * c + g.ry * s;
-    const h = g.rx * s + g.ry * c;
-    return { xMin: g.cx - w, yMin: g.cy - h, xMax: g.cx + w, yMax: g.cy + h };
-  }
-  const points = g.kind === 'point' ? [g.point] : g.kind === 'rotated_box' ? [] : g.points;
-  if (g.kind === 'rotated_box') {
-    const rad = (g.angle * Math.PI) / 180;
-    const c = Math.abs(Math.cos(rad));
-    const s = Math.abs(Math.sin(rad));
-    const hw = (g.w / 2) * c + (g.h / 2) * s * (size.height / size.width);
-    const hh = (g.h / 2) * c + (g.w / 2) * s * (size.width / size.height);
-    return { xMin: g.cx - hw, yMin: g.cy - hh, xMax: g.cx + hw, yMax: g.cy + hh };
-  }
-  if (points.length === 0) return { xMin: 0, yMin: 0, xMax: 0, yMax: 0 };
-  const xs = points.map((p) => p.x);
-  const ys = points.map((p) => p.y);
-  return {
-    xMin: Math.min(...xs),
-    yMin: Math.min(...ys),
-    xMax: Math.max(...xs),
-    yMax: Math.max(...ys),
-  };
 }

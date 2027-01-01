@@ -17,36 +17,6 @@ import { MIN_NORMALIZED_EXTENT, type NormPoint, type RotatedBoxGeometry } from '
 
 const DEG2RAD = Math.PI / 180;
 
-/** Normalize any degree value into the canonical [0,360) range (−0 → +0). */
-export function normalizeAngle(deg: number): number {
-  if (!Number.isFinite(deg)) return 0;
-  const a = ((deg % 360) + 360) % 360;
-  return a === 0 ? 0 : a;
-}
-
-/** Signed display angle in (−180,180] — e.g. 350° → −10°. */
-export function signedAngle(deg: number): number {
-  const a = normalizeAngle(deg);
-  return a > 180 ? a - 360 : a;
-}
-
-/** Build a rotated box (angle 0) from an axis-aligned normalized box. */
-export function rotatedFromBox(box: NormalizedBox): RotatedBoxGeometry {
-  return {
-    kind: 'rotated_box',
-    cx: (box.xMin + box.xMax) / 2,
-    cy: (box.yMin + box.yMax) / 2,
-    w: box.xMax - box.xMin,
-    h: box.yMax - box.yMin,
-    angle: 0,
-  };
-}
-
-/** The box center as a normalized point. */
-export function rotatedBoxCenter(g: RotatedBoxGeometry): NormPoint {
-  return { x: g.cx, y: g.cy };
-}
-
 interface Vec {
   x: number;
   y: number;
@@ -102,83 +72,9 @@ export function rotatedBoxBounds(g: RotatedBoxGeometry, size: ImageSize): Normal
   };
 }
 
-/** Hit-test: is normalized point `p` inside the rotated box? Pivot-correct. */
-export function pointInRotatedBox(g: RotatedBoxGeometry, p: NormPoint, size: ImageSize): boolean {
-  if (size.width <= 0 || size.height <= 0) return false;
-  const dx = p.x * size.width - g.cx * size.width;
-  const dy = p.y * size.height - g.cy * size.height;
-  // Rotate the delta by -angle into the box's local frame.
-  const local = rotateVec({ x: dx, y: dy }, -g.angle);
-  const hw = (g.w * size.width) / 2;
-  const hh = (g.h * size.height) / 2;
-  const eps = 1e-6;
-  return Math.abs(local.x) <= hw + eps && Math.abs(local.y) <= hh + eps;
-}
-
 /** Translate a rotated box by a normalized delta. No image size needed. */
 export function moveRotatedBox(g: RotatedBoxGeometry, dx: number, dy: number): RotatedBoxGeometry {
   return { ...g, cx: g.cx + dx, cy: g.cy + dy };
-}
-
-/** Rotate a box about its own center by `deltaDeg` (keeps size + center). */
-export function rotateRotatedBox(g: RotatedBoxGeometry, deltaDeg: number): RotatedBoxGeometry {
-  return { ...g, angle: normalizeAngle(g.angle + deltaDeg) };
-}
-
-/** Set the absolute angle (normalized). Supports precise numeric entry. */
-export function setRotatedBoxAngle(g: RotatedBoxGeometry, deg: number): RotatedBoxGeometry {
-  return { ...g, angle: normalizeAngle(deg) };
-}
-
-/** Reset rotation to 0 while preserving center + size. */
-export function resetRotation(g: RotatedBoxGeometry): RotatedBoxGeometry {
-  return { ...g, angle: 0 };
-}
-
-/**
- * Resize a rotated box by dragging corner `handleIndex` ([TL,TR,BR,BL]) to the
- * normalized pointer `p`, keeping the OPPOSITE corner fixed in world space and
- * respecting the box's rotated local axes. Returns a new box with the same
- * angle; sides are clamped to `minPx` pixels so the box never collapses or
- * flips silently.
- */
-export function resizeRotatedBox(
-  g: RotatedBoxGeometry,
-  handleIndex: number,
-  p: NormPoint,
-  size: ImageSize,
-  minPx = 2,
-): RotatedBoxGeometry {
-  if (size.width <= 0 || size.height <= 0) return g;
-  const corners = rotatedBoxCornersPx(g, size);
-  const anchor = corners[(handleIndex + 2) % 4];
-  if (!anchor) return g;
-  const pointer = { x: p.x * size.width, y: p.y * size.height };
-  const delta = { x: pointer.x - anchor.x, y: pointer.y - anchor.y };
-  const local = rotateVec(delta, -g.angle);
-  const newW = Math.max(minPx, Math.abs(local.x));
-  const newH = Math.max(minPx, Math.abs(local.y));
-  const dirX = local.x >= 0 ? 1 : -1;
-  const dirY = local.y >= 0 ? 1 : -1;
-  const worldHalf = rotateVec({ x: (dirX * newW) / 2, y: (dirY * newH) / 2 }, g.angle);
-  const centerPx = { x: anchor.x + worldHalf.x, y: anchor.y + worldHalf.y };
-  return {
-    kind: 'rotated_box',
-    cx: centerPx.x / size.width,
-    cy: centerPx.y / size.height,
-    w: newW / size.width,
-    h: newH / size.height,
-    angle: g.angle,
-  };
-}
-
-/**
- * Convert a rotated box to a 4-vertex polygon ([TL,TR,BR,BL], normalized). This
- * is the documented lossless conversion used when exporting to a polygon-capable
- * format — rotation is PRESERVED as explicit vertices, never discarded.
- */
-export function rotatedToPolygon(g: RotatedBoxGeometry, size: ImageSize) {
-  return { kind: 'polygon' as const, points: rotatedBoxCorners(g, size) };
 }
 
 /** Structural validity: finite fields and non-degenerate extents. */
