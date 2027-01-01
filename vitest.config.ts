@@ -12,11 +12,6 @@ export default defineConfig({
     pool: 'forks',
     minWorkers: 1,
     maxWorkers: 2,
-    coverage: {
-      provider: 'v8',
-      include: ['src/core/**', 'src/schemas/**', 'src/utils/**'],
-      reporter: ['text', 'html'],
-    },
   },
   resolve: {
     alias: {

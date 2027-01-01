@@ -31,6 +31,13 @@ describe('computeOrphanPaths', () => {
     expect(orphans).toEqual(['DeshiA_Output/RAW/rickshaw/front/raw_rickshaw_front_001.jpg']);
   });
 
+  it('keeps the shared classes.txt when an image switches export mode', () => {
+    const components = 'DeshiA_Output/ANNOTATED/classes.txt';
+    const objects = 'DeshiA_Output/ANNOTATED/objects/classes.txt';
+    expect(computeOrphanPaths([components], [objects])).toEqual([]);
+    expect(computeOrphanPaths([objects], [components])).toEqual([]);
+  });
+
   it('de-duplicates repeated old paths', () => {
     const oldRel = ['a.jpg', 'a.jpg', 'b.jpg'];
     expect(computeOrphanPaths(oldRel, [])).toEqual(['a.jpg', 'b.jpg']);

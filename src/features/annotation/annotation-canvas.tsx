@@ -13,15 +13,24 @@ import {
   Transformer,
 } from 'react-konva';
 import type Konva from 'konva';
-import { computeContainFit, normalizedBoxFromCorners } from '@/core/annotation/bbox';
+import { normalizedBoxFromCorners } from '@/core/annotation/bbox';
+import {
+  fitView,
+  panView,
+  wheelZoomFactor,
+  zoomViewAt,
+  type CanvasView,
+} from '@/core/geometry/transform';
 import type { NormalizedBox, RedactionCircle } from '@/types/domain';
+import { CANVAS_FONT } from './canvas-font';
+import type { ObjectCanvasHandle } from './object-canvas';
 
 /**
  * Annotation canvas (Konva).
  *
  * Renders the (never-modified) source frame and its bounding boxes. Boxes are
  * stored normalized (0..1); this component is the only place that converts to
- * pixels, using a contain-fit transform. Each box draws in its component's
+ * pixels, using a contain-fit transform plus the current zoom and pan. Each box draws in its component's
  * deterministic color (border + label text share the hue; fill is ~10% alpha).
  *
  * The same surface also hosts the face-blur tool: circular privacy regions that
@@ -49,6 +58,10 @@ const REDACTION_LABEL_BG = 'rgba(5,8,12,0.9)';
 const HANDLE_FILL = '#F04438';
 const HANDLE_RING = '#FFFFFF';
 
+/** Kept free beside the photo for the zoom buttons that float over the canvas. */
+const ZOOM_RAIL_WIDTH = 52;
+const MAX_ZOOM = 20;
+
 export interface CanvasBox {
   id: string;
   componentKey: string;
@@ -61,6 +74,7 @@ export interface CanvasBox {
 }
 
 export interface AnnotationCanvasProps {
+  ref?: React.Ref<ObjectCanvasHandle>;
   imageUrl: string;
   naturalWidth: number;
   naturalHeight: number;
@@ -80,6 +94,7 @@ export interface AnnotationCanvasProps {
   onDrawRedaction: (cx: number, cy: number, r: number) => void;
   onUpdateRedaction: (id: string, patch: { cx?: number; cy?: number; r?: number }) => void;
   onSelectRedaction: (id: string | null) => void;
+  onImageError: (message: string) => void;
 }
 
 export function AnnotationCanvas(props: AnnotationCanvasProps) {
@@ -93,6 +108,7 @@ export function AnnotationCanvas(props: AnnotationCanvasProps) {
     redactions,
     selectedRedactionId,
     blurArmed,
+    onImageError,
   } = props;
 
   // While either tool is armed for drawing, existing boxes AND redaction circles
@@ -111,10 +127,12 @@ export function AnnotationCanvas(props: AnnotationCanvasProps) {
     image.crossOrigin = 'anonymous';
     image.src = props.imageUrl;
     image.onload = () => setImg(image);
+    image.onerror = () => onImageError('Image could not be loaded.');
     return () => {
       image.onload = null;
+      image.onerror = null;
     };
-  }, [props.imageUrl]);
+  }, [props.imageUrl, onImageError]);
 
   // Track the available canvas area.
   React.useEffect(() => {
@@ -128,7 +146,13 @@ export function AnnotationCanvas(props: AnnotationCanvasProps) {
     return () => ro.disconnect();
   }, []);
 
-  const fit = computeContainFit(size.width, size.height, naturalWidth, naturalHeight);
+  const baseView = fitView(Math.max(1, size.width - ZOOM_RAIL_WIDTH), size.height, {
+    width: naturalWidth,
+    height: naturalHeight,
+  });
+  // Null while the whole photo is fitted to the canvas.
+  const [zoomed, setZoomed] = React.useState<CanvasView | null>(null);
+  const fit = zoomed ?? baseView;
   const pxW = naturalWidth * fit.scale;
   const pxH = naturalHeight * fit.scale;
 
@@ -185,8 +209,52 @@ export function AnnotationCanvas(props: AnnotationCanvasProps) {
     y1: number;
   } | null>(null);
 
+  // ---- zoom and pan ----
+  const [panStart, setPanStart] = React.useState<{
+    x: number;
+    y: number;
+    view: CanvasView;
+  } | null>(null);
+
+  const zoomAt = (factor: number, point: { x: number; y: number }) => {
+    // A shape being drawn is held in screen pixels, so the photo must not move under it.
+    if (draft || circleDraft || panStart) return;
+    setZoomed((current) => {
+      const from = current ?? baseView;
+      const capped = Math.min(factor, (baseView.scale * MAX_ZOOM) / from.scale);
+      const next = zoomViewAt(from, capped, point);
+      return next.scale <= baseView.scale ? null : next;
+    });
+  };
+
+  const center = { x: size.width / 2, y: size.height / 2 };
+  React.useImperativeHandle(props.ref, () => ({
+    zoomIn: () => zoomAt(1.25, center),
+    zoomOut: () => zoomAt(0.8, center),
+    fit: () => setZoomed(null),
+  }));
+
+  React.useEffect(() => {
+    if (!panStart) return;
+    const onMove = (ev: MouseEvent) =>
+      setZoomed(panView(panStart.view, ev.clientX - panStart.x, ev.clientY - panStart.y));
+    const onUp = () => setPanStart(null);
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, [panStart]);
+
   const onStageMouseDown = (e: Konva.KonvaEventObject<MouseEvent>) => {
     const stage = e.target.getStage();
+
+    if (e.evt.button === 1) {
+      e.evt.preventDefault();
+      if (zoomed) setPanStart({ x: e.evt.clientX, y: e.evt.clientY, view: zoomed });
+      return;
+    }
 
     if (blurArmed) {
       // Face-blur armed: the press point is the CENTER of a new circle and the
@@ -220,6 +288,7 @@ export function AnnotationCanvas(props: AnnotationCanvasProps) {
     if (isEmptyArea) {
       props.onSelectBox(null);
       props.onSelectRedaction(null);
+      if (zoomed) setPanStart({ x: e.evt.clientX, y: e.evt.clientY, view: zoomed });
     }
   };
 
@@ -368,10 +437,21 @@ export function AnnotationCanvas(props: AnnotationCanvasProps) {
     <div
       ref={containerRef}
       className="relative h-full w-full"
-      style={{ cursor: anyArmed ? 'crosshair' : 'default' }}
+      style={{
+        cursor: anyArmed ? 'crosshair' : panStart ? 'grabbing' : zoomed ? 'grab' : 'default',
+      }}
     >
       {size.width > 0 && size.height > 0 && (
-        <Stage width={size.width} height={size.height} onMouseDown={onStageMouseDown}>
+        <Stage
+          width={size.width}
+          height={size.height}
+          onMouseDown={onStageMouseDown}
+          onWheel={(e) => {
+            e.evt.preventDefault();
+            const pos = e.target.getStage()?.getPointerPosition();
+            if (pos) zoomAt(wheelZoomFactor(e.evt), pos);
+          }}
+        >
           <Layer>
             {img && (
               <KonvaImage
@@ -391,6 +471,7 @@ export function AnnotationCanvas(props: AnnotationCanvasProps) {
                 box={b}
                 rect={toPixel(b.box)}
                 selected={b.id === selectedBoxId}
+                area={{ x: fit.offsetX, y: fit.offsetY, width: pxW, height: pxH }}
                 armed={anyArmed}
                 onSelect={() => props.onSelectBox(b.id)}
                 onChange={(rect) => {
@@ -465,12 +546,15 @@ function BoxShape({
   box,
   rect,
   selected,
+  area,
   armed,
   onSelect,
   onChange,
 }: {
   box: CanvasBox;
   rect: PixelRect;
+  /** The displayed image; a box is dragged within it, never cut off by its edge. */
+  area: PixelRect;
   selected: boolean;
   /** True while a component is armed for drawing; freezes this box so a press
    *  on it starts a new rubber-band instead of selecting/dragging it. */
@@ -508,6 +592,10 @@ function BoxShape({
         draggable={!armed}
         onClick={onSelect}
         onTap={onSelect}
+        dragBoundFunc={(pos) => ({
+          x: Math.min(Math.max(pos.x, area.x), area.x + area.width - rect.width),
+          y: Math.min(Math.max(pos.y, area.y), area.y + area.height - rect.height),
+        })}
         onDragEnd={(e) => onChange({ ...rect, x: e.target.x(), y: e.target.y() })}
         onTransformEnd={() => {
           const node = shapeRef.current;
@@ -526,12 +614,20 @@ function BoxShape({
       />
       <Label x={rect.x} y={Math.max(0, rect.y - 18)} listening={false}>
         <Tag fill={box.labelBg} cornerRadius={2} />
-        <Text text={box.label} fontSize={11} fontStyle="bold" fill={box.labelText} padding={3} />
+        <Text
+          text={box.label}
+          fontFamily={CANVAS_FONT}
+          fontSize={11}
+          fontStyle="600"
+          fill={box.labelText}
+          padding={3}
+        />
       </Label>
       {selected && (
         <Transformer
           ref={trRef}
           rotateEnabled={false}
+          flipEnabled={false}
           keepRatio={false}
           borderStroke={box.border}
           anchorStroke={HANDLE_RING}
@@ -622,12 +718,20 @@ function RedactionShape({
         listening={false}
       >
         <Tag fill={REDACTION_LABEL_BG} cornerRadius={2} />
-        <Text text="Mosaic" fontSize={11} fontStyle="bold" fill={REDACTION_STROKE} padding={3} />
+        <Text
+          text="Mosaic"
+          fontFamily={CANVAS_FONT}
+          fontSize={11}
+          fontStyle="600"
+          fill={REDACTION_STROKE}
+          padding={3}
+        />
       </Label>
       {selected && (
         <Transformer
           ref={trRef}
           rotateEnabled={false}
+          flipEnabled={false}
           keepRatio
           enabledAnchors={['top-left', 'top-right', 'bottom-left', 'bottom-right']}
           borderStroke={REDACTION_STROKE}

@@ -347,7 +347,7 @@ Filesystem  (source images read-only · DeshiA_Output written)
 
 | Layer      | Technology                                                                                                                                             |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Framework  | [Next.js 14](https://nextjs.org) (App Router) · [React 18](https://react.dev)                                                                          |
+| Framework  | [Next.js 15](https://nextjs.org) (App Router) · [React 19](https://react.dev)                                                                          |
 | Language   | [TypeScript 5.6](https://www.typescriptlang.org) — **strict**, no `any`, no enums (`as const` unions)                                                  |
 | UI         | [Tailwind CSS](https://tailwindcss.com) · [shadcn/ui](https://ui.shadcn.com) (Radix) · [Lucide](https://lucide.dev) · [Geist](https://vercel.com/font) |
 | State      | [Zustand](https://zustand-demo.pmnd.rs)                                                                                                                |
@@ -363,7 +363,7 @@ Filesystem  (source images read-only · DeshiA_Output written)
 
 ### Prerequisites
 
-- **Node.js** ≥ 20.11 and **pnpm** 9 (`corepack enable`)
+- **Node.js** ≥ 22 and **pnpm** 9 (`corepack enable`)
 - **Rust** stable + the [Tauri v2 prerequisites](https://tauri.app/start/prerequisites/) — only needed to run or build the desktop shell
 
 ```bash
@@ -376,7 +376,7 @@ pnpm db:generate      # generate SQLite migrations from the Drizzle schema
 ### Run in the browser (fastest inner loop)
 
 ```bash
-pnpm dev              # http://localhost:3000
+pnpm dev              # http://127.0.0.1:3000
 ```
 
 > In plain browser mode the native folder picker is inert by design — type absolute paths directly, or run the desktop shell below for real dialogs.
@@ -399,6 +399,7 @@ pnpm tauri:dev        # native window + folder dialogs, hot-reloads the UI
 | `pnpm lint`                       | ESLint (`next lint`)                              |
 | `pnpm format` / `format:check`    | Prettier write / check                            |
 | `pnpm test` / `test:watch`        | Vitest unit tests                                 |
+| `pnpm test:db`                    | Save/submit tests on a temporary SQLite file      |
 | `pnpm test:e2e`                   | Playwright end-to-end tests                       |
 | `pnpm db:generate` / `db:migrate` | Generate / apply Drizzle migrations               |
 
@@ -450,6 +451,7 @@ deshia/
 pnpm typecheck        # strict TypeScript
 pnpm lint             # ESLint
 pnpm test             # Vitest unit tests
+pnpm test:db          # save → submit → edit → resubmit on a temporary SQLite file
 pnpm test:e2e         # Playwright: workspace → scan → annotate → save → resume → submit → verify
 ```
 

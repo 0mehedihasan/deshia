@@ -37,6 +37,10 @@ describe('recursive schema tree editing', () => {
     expect(moveNode(roots, 'b', 'up').map((n) => n.id)).toEqual(['b', 'a']);
     expect(moveNode(roots, 'a', 'down').map((n) => n.id)).toEqual(['b', 'a']);
     expect(moveNode(roots, 'a', 'up')).toEqual(roots);
+    // Nested moves must not touch the input: React may run the updater twice.
+    const nested = [createGroup('G', { id: 'g', children: roots })];
+    expect(moveNode(nested, 'b', 'up')[0]?.children.map((n) => n.id)).toEqual(['b', 'a']);
+    expect(nested[0]?.children.map((n) => n.id)).toEqual(['a', 'b']);
   });
 
   it('upserts attributes and toggles geometry types idempotently', () => {

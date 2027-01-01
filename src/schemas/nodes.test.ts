@@ -3,17 +3,13 @@ import {
   createEmptyRecursiveSchema,
   createGroup,
   createLabel,
-  generalPurposeTemplate,
   type SchemaNode,
 } from '@/schemas/nodes';
 import {
   collectIds,
-  countNodes,
   findDuplicateIds,
-  findNodeById,
   flattenLabels,
   isAnnotatable,
-  maxDepth,
   nodePath,
 } from '@/schemas/traverse';
 
@@ -46,23 +42,19 @@ describe('schema node constructors', () => {
     expect(l.geometryTypes).toEqual(['box']);
     expect(l.attributes).toEqual([]);
   });
-  it('empty + general template are neutral (no domain ontology baked in)', () => {
+  it('starts empty (no domain ontology baked in)', () => {
     expect(createEmptyRecursiveSchema().roots).toHaveLength(0);
-    const t = generalPurposeTemplate();
-    expect(countNodes(t.roots)).toEqual({ groups: 1, labels: 1, total: 2 });
   });
 });
 
 describe('recursive traversal', () => {
   const roots = sampleForest();
-  it('finds nodes and breadcrumb paths at any depth', () => {
-    expect(findNodeById(roots, 'l_body')?.name).toBe('Body');
+  it('finds breadcrumb paths at any depth', () => {
     expect(nodePath(roots, 'l_body').map((n) => n.id)).toEqual([
       'g_vehicle',
       'g_rickshaw',
       'l_body',
     ]);
-    expect(maxDepth(roots)).toBe(3);
   });
   it('flattens annotatable labels, excluding archived/disabled by default', () => {
     expect(flattenLabels(roots).map((n) => n.id)).toEqual(['l_body']);
@@ -71,9 +63,9 @@ describe('recursive traversal', () => {
     ).toEqual(['l_body', 'l_wheel', 'l_alone']);
   });
   it('reports annotatability and detects duplicate ids', () => {
-    expect(isAnnotatable(findNodeById(roots, 'l_body')!)).toBe(true);
-    expect(isAnnotatable(findNodeById(roots, 'l_wheel')!)).toBe(false); // archived
-    expect(isAnnotatable(findNodeById(roots, 'g_vehicle')!)).toBe(false); // group
+    expect(isAnnotatable(nodePath(roots, 'l_body').at(-1)!)).toBe(true);
+    expect(isAnnotatable(nodePath(roots, 'l_wheel').at(-1)!)).toBe(false); // archived
+    expect(isAnnotatable(nodePath(roots, 'g_vehicle').at(-1)!)).toBe(false); // group
     expect(collectIds(roots)).toHaveLength(5);
     expect(findDuplicateIds(roots)).toEqual([]);
   });

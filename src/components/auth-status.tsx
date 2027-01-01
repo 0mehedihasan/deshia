@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import { LogIn, LogOut, Users } from 'lucide-react';
 import { currentUserAction, logoutAction } from '@/app/actions/auth';
 
@@ -11,6 +12,8 @@ export function AuthStatus() {
     enabled: boolean;
     user: { name: string; role: string } | null;
   } | null>(null);
+  // Re-read after navigation: signing in redirects without a full page load.
+  const pathname = usePathname();
 
   React.useEffect(() => {
     let active = true;
@@ -18,7 +21,7 @@ export function AuthStatus() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [pathname]);
 
   if (!state?.enabled) return null;
 
@@ -29,7 +32,7 @@ export function AuthStatus() {
           <span className="font-mono text-text">{state.user.name}</span>
           <Badge>{state.user.role}</Badge>
           {state.user.role === 'ADMIN' && (
-            <Link href="/admin/users" title="Users">
+            <Link href="/admin/users" title="Users" aria-label="Users">
               <Users className="h-3.5 w-3.5" />
             </Link>
           )}
@@ -37,6 +40,7 @@ export function AuthStatus() {
             type="button"
             onClick={() => void logoutAction().then(() => window.location.reload())}
             title="Sign out"
+            aria-label="Sign out"
           >
             <LogOut className="h-3.5 w-3.5" />
           </button>
@@ -53,6 +57,6 @@ export function AuthStatus() {
 
 function Badge({ children }: { children: React.ReactNode }) {
   return (
-    <span className="bg-primary/15 rounded px-1.5 py-0.5 font-mono text-primary">{children}</span>
+    <span className="rounded bg-primary/15 px-1.5 py-0.5 font-mono text-primary">{children}</span>
   );
 }

@@ -1,6 +1,8 @@
 import type { AnnotationObject, ImageSize } from '@/types/domain';
 import type { Geometry, NormPoint } from '@/core/geometry/types';
-import { createObject, parseObject } from '@/core/annotation/objects';
+import { createObject, isValidGeometry, parseObject } from '@/core/annotation/objects';
+import { defaultAttributeValues, type AttributeDef } from '@/schemas/attributes';
+import { CVAT_CUBOID_CORNERS } from '@/core/exporter/object-formats';
 
 /**
  * Pure annotation importers. They parse untrusted text into canonical objects
@@ -154,101 +156,76 @@ export function importVoc(xml: string, size: ImageSize): ImportedObject[] {
   return out;
 }
 
-/** CVAT 1.1 XML: rectangles (incl. rotation), polygons, polylines, points, ellipses, cuboids. */
+function unescapeXml(value: string): string {
+  return value
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+/** CVAT for images 1.1 XML: boxes (incl. rotation), polygons, polylines, points, ellipses, cuboids. */
 export function importCvat(xml: string, size: ImageSize): ImportedObject[] {
-  if (!/<annotation\b/i.test(xml)) return [];
   const out: ImportedObject[] = [];
-  const objects = [...xml.matchAll(/<object\b[\s\S]*?<\/object>/gi)];
-  // Read either CVAT attribute style (`xmin="..."`) or the child-tag style
-  // emitted by our own exporter (`<xmin>...</xmin>`).
-  const readValue = (fragment: string, name: string): string | null => {
-    const attribute = new RegExp(`${name}="([^"]+)"`, 'i').exec(fragment);
-    if (attribute?.[1]) return attribute[1];
-    return firstTag(fragment, name);
-  };
-  for (const [block] of objects) {
-    const labelRef = firstTag(block, 'name');
+  const shapes = xml.matchAll(
+    /<(box|polygon|polyline|points|ellipse|cuboid)\s([^>]*?)(?:\/>|>([\s\S]*?)<\/\1>)/g,
+  );
+  for (const [, kind, head = '', body = ''] of shapes) {
+    const attrs = new Map(
+      [...head.matchAll(/([\w-]+)="([^"]*)"/g)].map((m) => [m[1]!, unescapeXml(m[2]!)]),
+    );
+    const labelRef = attrs.get('label');
     if (!labelRef) continue;
-    const occluded = firstTag(block, 'occluded') === '1';
-    const attributes: AnnotationObject['attributes'] = {};
-    for (const match of block.matchAll(
-      /<attribute\s+name="([^"]+)"[^>]*>([\s\S]*?)<\/attribute>/gi,
-    )) {
-      attributes[match[1]!] = match[2]!.trim();
-    }
-    const base = { labelRef, attributes, occluded, trackId: null };
-    const rect = firstTag(block, 'rect');
-    if (rect) {
-      const xMin = Number(readValue(rect, 'xmin'));
-      const yMin = Number(readValue(rect, 'ymin'));
-      const xMax = Number(readValue(rect, 'xmax'));
-      const yMax = Number(readValue(rect, 'ymax'));
-      if (![xMin, yMin, xMax, yMax].every(Number.isFinite)) continue;
-      const angle = Number(readValue(rect, 'rotation') ?? 0);
-      const box = {
-        xMin: xMin / size.width,
-        yMin: yMin / size.height,
-        xMax: xMax / size.width,
-        yMax: yMax / size.height,
+    const x = (name: string) => Number(attrs.get(name) ?? NaN) / size.width;
+    const y = (name: string) => Number(attrs.get(name) ?? NaN) / size.height;
+    const angle = (((Number(attrs.get('rotation') ?? 0) || 0) % 360) + 360) % 360;
+
+    let geometry: Geometry;
+    if (kind === 'box') {
+      const box = { xMin: x('xtl'), yMin: y('ytl'), xMax: x('xbr'), yMax: y('ybr') };
+      geometry =
+        angle === 0
+          ? { kind: 'box', box }
+          : {
+              kind: 'rotated_box',
+              cx: (box.xMin + box.xMax) / 2,
+              cy: (box.yMin + box.yMax) / 2,
+              w: box.xMax - box.xMin,
+              h: box.yMax - box.yMin,
+              angle,
+            };
+    } else if (kind === 'ellipse') {
+      geometry = { kind: 'ellipse', cx: x('cx'), cy: y('cy'), rx: x('rx'), ry: y('ry'), angle };
+    } else if (kind === 'cuboid') {
+      geometry = {
+        kind: 'cuboid',
+        points: CVAT_CUBOID_CORNERS.map((c) => ({ x: x(`x${c}`), y: y(`y${c}`) })),
       };
-      out.push({
-        ...base,
-        geometry:
-          Number.isFinite(angle) && angle !== 0
-            ? {
-                kind: 'rotated_box',
-                cx: (box.xMin + box.xMax) / 2,
-                cy: (box.yMin + box.yMax) / 2,
-                w: box.xMax - box.xMin,
-                h: box.yMax - box.yMin,
-                angle: ((angle % 360) + 360) % 360,
-              }
-            : { kind: 'box', box },
-      });
-      continue;
-    }
-    for (const kind of ['polygon', 'polyline', 'points'] as const) {
-      const raw = firstTag(block, kind);
-      if (!raw) continue;
-      const values = numbers(
-        new RegExp(`points="([^"]+)"`, 'i').exec(raw)?.[1] ?? firstTag(raw, 'points') ?? '',
-      );
+    } else {
+      const values = numbers(attrs.get('points') ?? '');
       const points: NormPoint[] = [];
       for (let i = 0; i + 1 < values.length; i += 2) {
         points.push({ x: values[i]! / size.width, y: values[i + 1]! / size.height });
       }
-      if (points.length >= (kind === 'polygon' ? 3 : kind === 'polyline' ? 2 : 1)) {
-        out.push({ ...base, geometry: { kind, points } });
-      }
-      break;
+      geometry =
+        kind === 'points' && points.length === 1
+          ? { kind: 'point', point: points[0]! }
+          : { kind: kind as 'polygon' | 'polyline' | 'points', points };
     }
-    const ellipse = firstTag(block, 'ellipse');
-    if (ellipse) {
-      const cx = Number(readValue(ellipse, 'cx') ?? 0);
-      const cy = Number(readValue(ellipse, 'cy') ?? 0);
-      if (![cx, cy].every(Number.isFinite)) continue;
-      out.push({
-        ...base,
-        geometry: {
-          kind: 'ellipse',
-          cx: cx / size.width,
-          cy: cy / size.height,
-          rx: Math.abs(Number(readValue(ellipse, 'xmin') ?? 0) - cx) / size.width,
-          ry: Math.abs(Number(readValue(ellipse, 'ymin') ?? 0) - cy) / size.height,
-          angle: Number(readValue(ellipse, 'rotation') ?? 0),
-        },
-      });
-      continue;
+    if (!isValidGeometry(geometry)) continue;
+
+    const attributes: AnnotationObject['attributes'] = {};
+    for (const m of body.matchAll(/<attribute\s+name="([^"]+)"[^>]*>([\s\S]*?)<\/attribute>/g)) {
+      attributes[unescapeXml(m[1]!)] = unescapeXml(m[2]!.trim());
     }
-    const cuboid = firstTag(block, 'cuboid');
-    if (cuboid) {
-      const corners = [...cuboid.matchAll(/<corner\s+x="([^"]+)"\s+y="([^"]+)"/gi)].map((m) => ({
-        x: Number(m[1]) / size.width,
-        y: Number(m[2]) / size.height,
-      }));
-      if (corners.length === 8)
-        out.push({ ...base, geometry: { kind: 'cuboid', points: corners } });
-    }
+    out.push({
+      labelRef,
+      geometry,
+      attributes,
+      occluded: attrs.get('occluded') === '1',
+      trackId: null,
+    });
   }
   return out;
 }
@@ -285,6 +262,26 @@ export function resolveLabel(
         l.name.toLowerCase().replace(/[\s-]+/g, '_') === normalized,
     )?.id ?? null
   );
+}
+
+/** Formats like CVAT carry every value as text; give each one its schema type. */
+export function typedAttributes(
+  defs: readonly AttributeDef[],
+  raw: AnnotationObject['attributes'],
+): AnnotationObject['attributes'] {
+  const out = { ...defaultAttributeValues(defs), ...raw };
+  for (const def of defs) {
+    const value = raw[def.key];
+    if (typeof value !== 'string') continue;
+    if (def.type === 'integer' || def.type === 'decimal') {
+      out[def.key] = value.trim() === '' ? null : Number(value);
+    } else if (def.type === 'boolean') {
+      out[def.key] = value === '' ? null : value === 'true';
+    } else if (def.type === 'multi_choice') {
+      out[def.key] = value === '' ? [] : value.split(',').map((v) => v.trim());
+    }
+  }
+  return out;
 }
 
 /** Turn an import entry into a real object with fresh ids and safe defaults. */

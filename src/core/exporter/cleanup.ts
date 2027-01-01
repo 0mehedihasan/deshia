@@ -1,6 +1,7 @@
 import { unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { isInside, outputRoot } from '@/core/filesystem/paths';
+import { YOLO_CLASSES_FILENAME } from './filenames';
 
 /**
  * Orphaned-output cleanup.
@@ -13,10 +14,9 @@ import { isInside, outputRoot } from '@/core/filesystem/paths';
  *
  * These helpers compute which of a previous export's paths are no longer part of
  * the new export and remove them, so the published dataset never accumulates
- * mismatched duplicates for a single source image. Dataset-level files that are
- * shared across every (class, view) — e.g. the YOLO `classes.txt` at the
- * ANNOTATED root — appear in both the old and new path sets, so they are never
- * treated as orphans.
+ * mismatched duplicates for a single source image. A YOLO `classes.txt` belongs
+ * to every image of its mode (components or objects), so it is never an orphan of
+ * one image, even when that image is re-submitted in the other mode.
  */
 
 /**
@@ -28,7 +28,7 @@ export function computeOrphanPaths(oldRel: string[], newRel: string[]): string[]
   const seen = new Set<string>();
   const orphans: string[] = [];
   for (const rel of oldRel) {
-    if (keep.has(rel) || seen.has(rel)) continue;
+    if (keep.has(rel) || seen.has(rel) || path.basename(rel) === YOLO_CLASSES_FILENAME) continue;
     seen.add(rel);
     orphans.push(rel);
   }

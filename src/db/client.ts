@@ -51,6 +51,13 @@ function connection(): { db: DrizzleDb; sqlite: Database.Database } {
   return { db: globalThis.__deshiaDb, sqlite: globalThis.__deshiaSqlite };
 }
 
+/** Close the shared connection; the next query opens the file again. */
+export function closeConnection(): void {
+  globalThis.__deshiaSqlite?.close();
+  globalThis.__deshiaSqlite = undefined;
+  globalThis.__deshiaDb = undefined;
+}
+
 /**
  * Lazy proxies: importing this module never opens SQLite or loads the native
  * binding. Next.js build workers import route modules during page-data
@@ -77,11 +84,3 @@ export const db: DrizzleDb = lazy<DrizzleDb>(() => connection().db);
 export const sqlite: Database.Database = lazy<Database.Database>(() => connection().sqlite);
 export { schema };
 export { DB_PATH };
-
-/** True once the schema has been created (migrations applied). */
-export function isMigrated(): boolean {
-  const row = sqlite
-    .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='workspaces'")
-    .get();
-  return Boolean(row);
-}

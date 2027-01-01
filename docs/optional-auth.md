@@ -20,8 +20,9 @@ management for admins, and signs out.
 
 Write paths check for a valid session when the mode is enabled: workspace
 create/rename/delete, source and output scans, annotation draft/submit/skip,
-schema edits, and snapshot backup. Read-only screens work with a session; the
-image/frame byte routes remain local to the device.
+schema edits, and snapshot backup. The workspace list, every workspace page and
+the image/frame routes need a session too. Only an `ADMIN` can delete a workspace
+or manage users; `ANNOTATOR` and `REVIEWER` can currently do everything else.
 
 Passwords are PBKDF2-SHA256 with a per-user salt (310,000 iterations). Only a
 one-way hash of the opaque 30-day session token is stored in SQLite; cookies

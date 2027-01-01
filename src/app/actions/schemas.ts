@@ -3,6 +3,8 @@
 import { revalidatePath } from 'next/cache';
 import { ensureDatabaseReady } from '@/db/bootstrap';
 import { schemaRepo, workspaceRepo } from '@/db/repositories';
+import { getBuiltInSchema, RICKSHAW_SCHEMA } from '@/schemas';
+import { migrateFlatToRecursive } from '@/schemas/migrate';
 import { parseRecursiveSchemaJson, serializeRecursiveSchema } from '@/schemas/nodes-validate';
 import type { RecursiveSchema } from '@/schemas/nodes';
 import { requireUser } from '@/core/auth/session';
@@ -30,10 +32,19 @@ export async function loadSchemaAction(schemaId: string): Promise<
   | { ok: false; error: string }
 > {
   try {
-    requireUser(['ADMIN', 'ANNOTATOR', 'REVIEWER']);
+    await requireUser(['ADMIN', 'ANNOTATOR', 'REVIEWER']);
     ensureDatabaseReady();
-    const version = schemaRepo.getActiveVersion(schemaId);
-    const definition = schemaRepo.getDefinition(schemaId);
+    const builtIn = getBuiltInSchema(schemaId);
+    if (builtIn) {
+      return {
+        ok: true,
+        definition: migrateFlatToRecursive(builtIn),
+        versionId: null,
+        status: 'PUBLISHED',
+      };
+    }
+    const version = schemaRepo.getEditableVersion(schemaId);
+    const definition = version ? schemaRepo.getDefinitionByVersion(version.id) : null;
     return {
       ok: true,
       definition,
@@ -51,7 +62,7 @@ export async function createSchemaAction(input: {
   definition: RecursiveSchema;
 }): Promise<SchemaActionResult> {
   try {
-    requireUser(['ADMIN', 'ANNOTATOR', 'REVIEWER']);
+    await requireUser(['ADMIN', 'ANNOTATOR', 'REVIEWER']);
     ensureDatabaseReady();
     const check = parseRecursiveSchemaJson(serializeRecursiveSchema(input.definition));
     if (!check.ok) return { ok: false, error: check.errors.join('; ') };
@@ -75,7 +86,7 @@ export async function updateSchemaDraftAction(input: {
   definition: RecursiveSchema;
 }): Promise<SchemaActionResult> {
   try {
-    requireUser(['ADMIN', 'ANNOTATOR', 'REVIEWER']);
+    await requireUser(['ADMIN', 'ANNOTATOR', 'REVIEWER']);
     ensureDatabaseReady();
     const check = parseRecursiveSchemaJson(serializeRecursiveSchema(input.definition));
     if (!check.ok) return { ok: false, error: check.errors.join('; ') };
@@ -93,9 +104,15 @@ export async function publishSchemaAction(input: {
   versionId: string;
 }): Promise<SchemaActionResult> {
   try {
-    requireUser(['ADMIN', 'ANNOTATOR', 'REVIEWER']);
+    await requireUser(['ADMIN', 'ANNOTATOR', 'REVIEWER']);
     ensureDatabaseReady();
     schemaRepo.publishVersion(input.versionId);
+    // Workspaces on this schema now annotate with (and stamp) the new version.
+    const published = schemaRepo.getVersion(input.versionId)!;
+    for (const ws of workspaceRepo.listWorkspaces()) {
+      if (ws.schemaId === published.schemaId)
+        workspaceRepo.setWorkspaceSchema(ws.id, ws.schemaId, published.version);
+    }
     revalidatePath(`/workspace/${input.workspaceId}/schema`);
     revalidatePath(`/workspace/${input.workspaceId}/annotate`);
     return { ok: true };
@@ -109,7 +126,7 @@ export async function createSchemaDraftAction(input: {
   schemaId: string;
 }): Promise<SchemaActionResult> {
   try {
-    requireUser(['ADMIN', 'ANNOTATOR', 'REVIEWER']);
+    await requireUser(['ADMIN', 'ANNOTATOR', 'REVIEWER']);
     ensureDatabaseReady();
     const version = schemaRepo.createDraft(input.schemaId);
     revalidatePath(`/workspace/${input.workspaceId}/schema`);
@@ -125,7 +142,7 @@ export async function renameSchemaAction(input: {
   name: string;
 }): Promise<SchemaActionResult> {
   try {
-    requireUser(['ADMIN', 'ANNOTATOR', 'REVIEWER']);
+    await requireUser(['ADMIN', 'ANNOTATOR', 'REVIEWER']);
     ensureDatabaseReady();
     if (!input.name.trim()) return { ok: false, error: 'Name cannot be empty.' };
     schemaRepo.renameSchema(input.schemaId, input.name.trim());
@@ -142,7 +159,7 @@ export async function deleteSchemaAction(input: {
   schemaId: string;
 }): Promise<SchemaActionResult> {
   try {
-    requireUser(['ADMIN', 'ANNOTATOR', 'REVIEWER']);
+    await requireUser(['ADMIN', 'ANNOTATOR', 'REVIEWER']);
     ensureDatabaseReady();
     const using = workspaceRepo
       .listWorkspaces()
@@ -152,7 +169,16 @@ export async function deleteSchemaAction(input: {
     if (active?.status === 'PUBLISHED') {
       return { ok: false, error: 'Published schemas are immutable and cannot be deleted.' };
     }
+    // Deleting the schema this workspace uses returns it to the built-in one.
+    if (workspaceRepo.getWorkspace(input.workspaceId)?.schemaId === input.schemaId) {
+      workspaceRepo.setWorkspaceSchema(
+        input.workspaceId,
+        RICKSHAW_SCHEMA.id,
+        RICKSHAW_SCHEMA.version,
+      );
+    }
     schemaRepo.deleteSchema(input.schemaId);
+    revalidatePath(`/workspace/${input.workspaceId}/annotate`);
     revalidatePath(`/workspace/${input.workspaceId}/schema`);
     return { ok: true };
   } catch (err) {
@@ -163,12 +189,15 @@ export async function deleteSchemaAction(input: {
 export async function activateSchemaAction(input: {
   workspaceId: string;
   schemaId: string;
-  version: number;
 }): Promise<SchemaActionResult> {
   try {
-    requireUser(['ADMIN', 'ANNOTATOR', 'REVIEWER']);
+    await requireUser(['ADMIN', 'ANNOTATOR', 'REVIEWER']);
     ensureDatabaseReady();
-    workspaceRepo.setWorkspaceSchema(input.workspaceId, input.schemaId, input.version);
+    const version =
+      getBuiltInSchema(input.schemaId)?.version ??
+      schemaRepo.getActiveVersion(input.schemaId)?.version;
+    if (version === undefined) return { ok: false, error: 'Schema not found.' };
+    workspaceRepo.setWorkspaceSchema(input.workspaceId, input.schemaId, version);
     revalidatePath(`/workspace/${input.workspaceId}/annotate`);
     revalidatePath(`/workspace/${input.workspaceId}/schema`);
     return { ok: true };
@@ -182,7 +211,7 @@ export async function importSchemaAction(input: {
   json: string;
 }): Promise<SchemaActionResult> {
   try {
-    requireUser(['ADMIN', 'ANNOTATOR', 'REVIEWER']);
+    await requireUser(['ADMIN', 'ANNOTATOR', 'REVIEWER']);
     ensureDatabaseReady();
     const check = parseRecursiveSchemaJson(input.json);
     if (!check.ok) return { ok: false, error: check.errors.join('; ') };

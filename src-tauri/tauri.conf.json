@@ -5,7 +5,7 @@
   "identifier": "com.mehedihasan.deshia",
   "build": {
     "beforeDevCommand": "node scripts/build-desktop.mjs --sidecar-only && pnpm dev",
-    "devUrl": "http://localhost:3000",
+    "devUrl": "http://127.0.0.1:3000",
     "beforeBuildCommand": "node scripts/build-desktop.mjs",
     "frontendDist": "./loading"
   },

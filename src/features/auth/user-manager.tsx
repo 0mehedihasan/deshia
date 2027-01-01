@@ -29,7 +29,8 @@ export function UserManager() {
   const refresh = React.useCallback(() => {
     void listUsersAction().then((res) => {
       if (res.ok && 'users' in res) setUsers(res.users);
-      else setError('error' in res ? res.error ?? 'Could not list users.' : 'Could not list users.');
+      else
+        setError('error' in res ? (res.error ?? 'Could not list users.') : 'Could not list users.');
     });
   }, []);
 
@@ -70,12 +71,14 @@ export function UserManager() {
             required
             type="email"
             placeholder="Email"
+            aria-label="Email"
             className="rounded-md border border-border-strong bg-elevated px-2.5 py-1.5 text-body text-text"
             value={form.email}
             onChange={(e) => setForm({ ...form, email: e.target.value })}
           />
           <input
             placeholder="Display name"
+            aria-label="Display name"
             className="rounded-md border border-border-strong bg-elevated px-2.5 py-1.5 text-body text-text"
             value={form.name}
             onChange={(e) => setForm({ ...form, name: e.target.value })}
@@ -84,11 +87,15 @@ export function UserManager() {
             required
             type="password"
             placeholder="Password (8+ chars)"
+            aria-label="Password"
+            minLength={8}
+            autoComplete="new-password"
             className="rounded-md border border-border-strong bg-elevated px-2.5 py-1.5 text-body text-text"
             value={form.password}
             onChange={(e) => setForm({ ...form, password: e.target.value })}
           />
           <select
+            aria-label="Role"
             className="rounded-md border border-border-strong bg-elevated px-2.5 py-1.5 text-body text-text"
             value={form.role}
             onChange={(e) => setForm({ ...form, role: e.target.value })}

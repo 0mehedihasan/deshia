@@ -1,11 +1,12 @@
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { annotationEvents, type AnnotationEventRow } from '@/db/schema';
 import { newId } from './ids';
 
 /**
  * Append-only annotation-event repository. This is the recovery/audit trail —
- * rows are only ever inserted or read, never updated or deleted.
+ * rows are only ever inserted or read, never updated or deleted. Read them in
+ * insertion order: some timestamps only have whole seconds.
  */
 
 export function appendEvent(input: {
@@ -32,7 +33,7 @@ export function listEventsForImage(imageId: string): AnnotationEventRow[] {
     .select()
     .from(annotationEvents)
     .where(eq(annotationEvents.imageId, imageId))
-    .orderBy(desc(annotationEvents.createdAt))
+    .orderBy(desc(sql`rowid`))
     .all();
 }
 
@@ -41,7 +42,7 @@ export function latestEventOfKind(imageId: string, kind: string): AnnotationEven
     .select()
     .from(annotationEvents)
     .where(and(eq(annotationEvents.imageId, imageId), eq(annotationEvents.kind, kind)))
-    .orderBy(desc(annotationEvents.createdAt))
+    .orderBy(desc(sql`rowid`))
     .limit(1)
     .get();
 }

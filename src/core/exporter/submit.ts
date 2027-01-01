@@ -2,11 +2,12 @@ import { readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
 import { colorsForView, getComponent } from '@/core/annotation/engine';
-import { assignPaletteColors, colorForIndex } from '@/core/annotation/palette';
+import { colorForIndex, colorsForLabels } from '@/core/annotation/palette';
 import { validateAnnotation } from '@/core/annotation/validate';
 import { annotatedRoot, assertInside, outputRoot } from '@/core/filesystem/paths';
+import { readOrientation, uprightSize } from '@/core/scanner/metadata';
 import type { AnnotationSchema } from '@/schemas/types';
-import type { AnnotationState, ImageStatus, NormalizedBox, RedactionCircle } from '@/types/domain';
+import type { AnnotationState, ImageStatus, RedactionCircle } from '@/types/domain';
 import {
   annotatedImageName,
   annotationCocoName,
@@ -17,26 +18,27 @@ import {
   visualizationName,
   YOLO_CLASSES_FILENAME,
 } from './filenames';
-import { generateCocoJson } from './coco';
+import { generateCocoJson, type CocoObjectInput } from './coco';
 import { buildLabelMap, yoloClassesText } from './labelmap';
 import { ensureExportTarget } from './output-tree';
 import { buildRedactionComposites, type RedactionComposite } from './redaction-render';
 import { renderVisualization, type VizObject } from './visualization';
 import { generateVocXml, type VocObjectInput } from './voc';
-import { generateYoloTxt } from './yolo';
+import { generateYoloTxt, type YoloObjectInput } from './yolo';
 import { createStoredZip } from './zip';
 import { rebuildAggregateCoco } from './coco-aggregate';
 import { getExportableAnnotations } from './annotation-selection';
+import { allLabels } from '@/schemas/traverse';
 import {
   buildObjectLabelMap,
-  exportableObjects,
+  cocoSegmentations,
+  labelExportNames,
   objectNormalizedBox,
   generateCvatXmlForObjects,
   nativeObjectProject,
   objectsToBoxes,
 } from './object-formats';
 import { validateObjects } from '@/core/annotation/objects';
-import { schemaLabels } from '@/schemas/traverse';
 import type { RecursiveSchema } from '@/schemas/nodes';
 
 /**
@@ -115,7 +117,7 @@ async function verifyWritten(filePath: string, allowEmpty = false): Promise<void
  * into every published copy. The read-only source is only ever read.
  */
 async function writeImageCopy(
-  src: string,
+  src: string | Buffer,
   dest: string,
   ext: string,
   redactionComposites: RedactionComposite[],
@@ -142,19 +144,26 @@ export async function exportImage(params: {
   image: ImageFileInfo;
   state: AnnotationState;
   /** User-authored schema definition used for object label ids and validation. */
-  recursiveSchema?: RecursiveSchema | null;
+  recursiveSchema: RecursiveSchema;
+  /** Which annotation layer to export; the other layer stays in the draft. */
+  mode: 'components' | 'objects';
 }): Promise<ExportResult> {
-  const { schema, outputDir, image, state } = params;
-  const objectsMode = state.objects.length > 0;
+  const { schema, outputDir, image, state, recursiveSchema } = params;
+  const objectsMode = params.mode === 'objects';
+  const labels = allLabels(recursiveSchema);
 
   // 1. Validate. Objects mode validates the generalized model against the
   // published label definitions; component mode keeps the Rickshaw checks.
   if (objectsMode) {
-    const labels = params.recursiveSchema ? schemaLabels(params.recursiveSchema) : [];
-    const issues = validateObjects(state.objects, new Map(labels.map((l) => [l.id, l])));
-    if (issues.length > 0) {
-      return { ok: false, errors: issues.map((i) => `${i.objectId ?? 'object'}: ${i.message}`) };
-    }
+    const labelById = new Map(labels.map((l) => [l.id, l]));
+    const errors = [
+      ...validateObjects(state.objects, labelById).map((i) => i.message),
+      ...state.objects
+        .filter((o) => !labelById.has(o.labelId))
+        .map((o) => `Label "${o.labelName}" is not in the active schema. Relabel or remove it.`),
+    ];
+    if (state.objects.length === 0) errors.push('Draw at least one object before submitting.');
+    if (errors.length > 0) return { ok: false, errors: [...new Set(errors)] };
   } else {
     const validation = validateAnnotation(schema, state);
     if (!validation.ok) {
@@ -165,6 +174,15 @@ export async function exportImage(params: {
   const viewKey = objectsMode ? 'all' : state.viewKey!;
 
   try {
+    // Browsers show photos upright (EXIF applied), so geometry lives in upright
+    // coordinates. Exported copies carry no EXIF, so bake the rotation in.
+    const orientation = await readOrientation(image.originalPath);
+    const source: string | Buffer =
+      orientation > 1
+        ? await sharp(image.originalPath, { failOn: 'none' }).rotate().png().toBuffer()
+        : image.originalPath;
+    const size = uprightSize({ width: image.width, height: image.height }, orientation);
+
     // 3. Generate annotation files. Every format uses the shared selection
     //    policy: boxes marked NOT_VISIBLE remain in storage but are excluded.
     //    Object class names are the schema component keys (identical across
@@ -178,11 +196,11 @@ export async function exportImage(params: {
       box: b.box,
       difficult: b.visibility === 'OCCLUDED',
     }));
-    let cocoObjects: Array<{ name: string; box: NormalizedBox }> = exported.map((b) => ({
+    let cocoObjects: CocoObjectInput[] = exported.map((b) => ({
       name: b.componentKey,
       box: b.box,
     }));
-    let yoloObjects: Array<{ name: string; box: NormalizedBox }> = cocoObjects;
+    let yoloObjects: YoloObjectInput[] = cocoObjects;
     let vizObjects: VizObject[] = exported.map((b) => ({
       box: b.box,
       color: colorsForView(schema, classKey, viewKey).get(b.componentKey) ?? colorForIndex(0),
@@ -192,20 +210,21 @@ export async function exportImage(params: {
     let nativeProject: string | null = null;
 
     if (objectsMode) {
-      const labels = params.recursiveSchema ? schemaLabels(params.recursiveSchema) : [];
-      labelMap = buildObjectLabelMap(params.recursiveSchema ?? null);
-      const converted = objectsToBoxes(state.objects, {
-        width: image.width,
-        height: image.height,
-      });
+      labelMap = buildObjectLabelMap(recursiveSchema);
+      const converted = objectsToBoxes(state.objects, size, labelExportNames(recursiveSchema));
+      const polygons = new Map(cocoSegmentations(state.objects, size).map((s) => [s.id, s.points]));
       vocObjects = converted.objects.map((o) => ({
         name: o.name,
         box: o.box,
         difficult: o.occluded,
       }));
-      cocoObjects = converted.objects.map((o) => ({ name: o.name, box: o.box }));
+      cocoObjects = converted.objects.map((o) => ({
+        name: o.name,
+        box: o.box,
+        polygon: polygons.get(o.id),
+      }));
       yoloObjects = cocoObjects;
-      const colors = assignPaletteColors(labels.map((l) => l.id));
+      const colors = colorsForLabels(labels);
       const names = new Map(state.objects.map((o) => [o.id, o.labelName]));
       vizObjects = converted.objects.map((o) => ({
         box: o.box,
@@ -214,16 +233,15 @@ export async function exportImage(params: {
       }));
       cvatXml = generateCvatXmlForObjects({
         fileName: annotatedImageName(classKey, viewKey, image.datasetIndex, image.extension),
-        size: { width: image.width, height: image.height },
+        size,
         objects: state.objects,
-        schema: params.recursiveSchema ?? null,
+        schema: recursiveSchema,
       });
       nativeProject = nativeObjectProject({
-        schema: params.recursiveSchema ?? null,
+        schema: recursiveSchema,
         objects: state.objects,
         mediaId: image.id,
-        width: image.width,
-        height: image.height,
+        ...size,
       });
     }
 
@@ -244,8 +262,13 @@ export async function exportImage(params: {
     const annotationYoloPath = path.join(dirs.annotatedAnnotations, yoloName);
     const visualizationImagePath = path.join(dirs.visualizations, vizName);
     // The YOLO class list is a single dataset-level file (consistent ids across
-    // all folders), so it lives at the ANNOTATED root, not under a leaf.
-    const yoloClassesPath = path.join(annotatedRoot(outputDir), YOLO_CLASSES_FILENAME);
+    // all folders), so it lives at the ANNOTATED root, not under a leaf. Objects
+    // use a different id space, so they get their own list beside their labels.
+    const yoloClassesPath = path.join(
+      annotatedRoot(outputDir),
+      ...(objectsMode ? [classKey] : []),
+      YOLO_CLASSES_FILENAME,
+    );
     const cvatXmlPath = path.join(
       dirs.annotatedAnnotations,
       `objects_${String(image.datasetIndex).padStart(3, '0')}.xml`,
@@ -279,13 +302,13 @@ export async function exportImage(params: {
       folder: path.basename(dirs.annotatedImages),
       filename: annImageName,
       path: annotatedImagePath,
-      size: { width: image.width, height: image.height },
+      size,
       objects: vocObjects,
     });
     const cocoJson = generateCocoJson({
       imageId: image.datasetIndex,
       fileName: annImageName,
-      size: { width: image.width, height: image.height },
+      size,
       objects: cocoObjects,
       labelMap,
     });
@@ -296,46 +319,34 @@ export async function exportImage(params: {
     // every published copy (RAW + ANNOTATED + VISUALIZATIONS). Empty when the
     // annotator marked no faces, so the no-redaction path is unchanged. The
     // source image itself is never modified (golden rule #4).
-    const labelRedactions: RedactionCircle[] =
-      objectsMode && params.recursiveSchema
-        ? (() => {
-            const labels = schemaLabels(params.recursiveSchema!);
-            const redactIds = new Set(labels.filter((l) => l.redactOnExport).map((l) => l.id));
-            if (redactIds.size === 0) return [];
-            const shortest = Math.min(image.width, image.height);
-            return exportableObjects(state.objects)
-              .filter((o) => redactIds.has(o.labelId))
-              .flatMap((o, i) => {
-                const b = objectNormalizedBox(o, { width: image.width, height: image.height });
-                const cx = (b.xMin + b.xMax) / 2;
-                const cy = (b.yMin + b.yMax) / 2;
-                const radiusPx = Math.max(1, shortest * 0.025);
-                return [
-                  {
-                    id: `label_redaction_${o.id}_${i}`,
-                    cx,
-                    cy,
-                    r: image.width > 0 ? radiusPx / image.width : 0,
-                  },
-                ];
-              });
-          })()
-        : [];
-    const redactionComposites = await buildRedactionComposites(
-      image.originalPath,
-      { width: image.width, height: image.height },
-      [...(state.redactions ?? []), ...labelRedactions],
-    );
+    // Hidden objects are redacted too: the editor's eye toggle must never leak a face.
+    const redactIds = new Set(labels.filter((l) => l.redactOnExport).map((l) => l.id));
+    const labelRedactions: RedactionCircle[] = objectsMode
+      ? state.objects
+          .filter((o) => redactIds.has(o.labelId) && !o.outside)
+          .map((o) => {
+            const b = objectNormalizedBox(o, size);
+            const w = (b.xMax - b.xMin) * size.width;
+            const h = (b.yMax - b.yMin) * size.height;
+            // Circle around the whole box; a bare point still gets a visible patch.
+            const radiusPx = Math.max(Math.hypot(w, h) / 2, Math.min(size.width, size.height) / 40);
+            return {
+              id: `label_redaction_${o.id}`,
+              cx: (b.xMin + b.xMax) / 2,
+              cy: (b.yMin + b.yMax) / 2,
+              r: radiusPx / size.width,
+            };
+          })
+      : [];
+    const redactionComposites = await buildRedactionComposites(source, size, [
+      ...state.redactions,
+      ...labelRedactions,
+    ]);
 
     // 4. Copy RAW image (no boxes; faces blurred if any).
-    await writeImageCopy(image.originalPath, rawImagePath, image.extension, redactionComposites);
+    await writeImageCopy(source, rawImagePath, image.extension, redactionComposites);
     // 5. Copy ANNOTATED image (no boxes; faces blurred if any) + annotation files.
-    await writeImageCopy(
-      image.originalPath,
-      annotatedImagePath,
-      image.extension,
-      redactionComposites,
-    );
+    await writeImageCopy(source, annotatedImagePath, image.extension, redactionComposites);
     await writeFile(annotationXmlPath, xml, 'utf8');
     await writeFile(annotationCocoPath, cocoJson, 'utf8');
     await writeFile(annotationYoloPath, yoloTxt, 'utf8');
@@ -347,7 +358,8 @@ export async function exportImage(params: {
         { name: 'annotations.xml', data: Buffer.from(cvatXml, 'utf8') },
         {
           name: `images/${path.basename(annotatedImagePath)}`,
-          data: await readFile(image.originalPath),
+          // The redacted copy, never the original: this archive gets shared.
+          data: await readFile(annotatedImagePath),
         },
       ]);
       await writeFile(cvatZipPath, archive);
@@ -361,10 +373,10 @@ export async function exportImage(params: {
     let visualizationRendered = false;
     try {
       await renderVisualization({
-        srcPath: image.originalPath,
+        srcPath: source,
         destPath: visualizationImagePath,
         ext: image.extension,
-        size: { width: image.width, height: image.height },
+        size,
         objects: vizObjects,
         redactionComposites,
       });
@@ -383,7 +395,7 @@ export async function exportImage(params: {
     await verifyWritten(annotatedImagePath);
     await verifyWritten(annotationXmlPath);
     await verifyWritten(annotationCocoPath);
-    await verifyWritten(annotationYoloPath, exported.length === 0);
+    await verifyWritten(annotationYoloPath, yoloObjects.length === 0);
     await verifyWritten(yoloClassesPath);
     if (cvatXml !== null) await verifyWritten(cvatXmlPath);
     if (nativeProject !== null) await verifyWritten(nativeProjectPath);

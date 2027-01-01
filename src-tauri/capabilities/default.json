@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for the DeshiA main window: native folder dialogs and scoped filesystem read for scanning. In a packaged build the UI is served from the bundled Node server on loopback, so `remote.urls` grants that origin the same permissions as the app origin.",
+  "description": "Default capability for the DeshiA main window: native folder dialogs. In a packaged build the UI is served from the bundled Node server on loopback, so `remote.urls` grants that origin the same permissions as the app origin.",
   "windows": ["main"],
   "remote": {
     "urls": ["http://localhost:*", "http://127.0.0.1:*"]
@@ -9,11 +9,6 @@
   "permissions": [
     "core:default",
     "dialog:default",
-    "dialog:allow-open",
-    "fs:default",
-    "fs:allow-read-dir",
-    "fs:allow-read-file",
-    "fs:allow-exists",
-    "fs:allow-stat"
+    "dialog:allow-open"
   ]
 }

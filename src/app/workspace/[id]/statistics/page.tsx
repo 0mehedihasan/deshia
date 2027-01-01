@@ -1,8 +1,9 @@
 import { notFound } from 'next/navigation';
+import { requirePageUser } from '@/core/auth/session';
 import { ensureDatabaseReady } from '@/db/bootstrap';
 import { analyticsRepo, imageRepo, objectRepo, workspaceRepo } from '@/db/repositories';
 import { computeObjectStatistics } from '@/core/analytics/object-statistics';
-import { getBuiltInSchema } from '@/schemas';
+import { getBuiltInSchema, RICKSHAW_SCHEMA } from '@/schemas';
 import {
   calculateDatasetStatistics,
   type StatisticsBox,
@@ -17,12 +18,14 @@ import {
 
 export const dynamic = 'force-dynamic';
 
-export default async function StatisticsPage({ params }: { params: { id: string } }) {
+export default async function StatisticsPage(props: { params: Promise<{ id: string }> }) {
+  const params = await props.params;
+  await requirePageUser();
   ensureDatabaseReady();
   const workspace = workspaceRepo.getWorkspace(params.id);
   if (!workspace) notFound();
-  const schema = getBuiltInSchema(workspace.schemaId);
-  if (!schema) notFound();
+  // The component workflow needs a flat schema; custom schemas only drive Objects mode.
+  const schema = getBuiltInSchema(workspace.schemaId) ?? RICKSHAW_SCHEMA;
   const rows = analyticsRepo.getWorkspaceAnalyticsRows(workspace.id);
   const statistics = calculateDatasetStatistics(
     rows.images as StatisticsImage[],

@@ -134,18 +134,3 @@ export function interpolateTrackObject(
     zOrder: Math.max(before.zOrder, after.zOrder),
   };
 }
-
-/** All interpolated objects of one track between two frames (inclusive-free). */
-export function interpolatedRange(
-  keyframes: readonly AnnotationObject[],
-  fromFrame: number,
-  toFrame: number,
-  size: ImageSize,
-): AnnotationObject[] {
-  const out: AnnotationObject[] = [];
-  for (let frame = fromFrame + 1; frame < toFrame; frame += 1) {
-    const obj = interpolateTrackObject(keyframes, frame, size);
-    if (obj) out.push(obj);
-  }
-  return out;
-}

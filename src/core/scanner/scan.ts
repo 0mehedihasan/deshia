@@ -64,6 +64,8 @@ export async function scanDirectory(root: string, options: ScanOptions = {}): Pr
     const extension = normalizeExtension(absolutePath);
 
     if (isSupportedVideo(absolutePath)) {
+      // `normalizeExtension` knows image formats only; without this, videos were dropped.
+      const videoExtension = path.extname(filename).slice(1).toLowerCase();
       try {
         const source = await analyzeVideo(absolutePath);
         const priorPath = seenChecksums.get(source.checksum);
@@ -71,7 +73,7 @@ export async function scanDirectory(root: string, options: ScanOptions = {}): Pr
           kind: priorPath ? 'DUPLICATE' : 'SUPPORTED',
           absolutePath,
           filename,
-          extension,
+          extension: videoExtension,
           fileSize: source.fileSize,
           modifiedAt: source.modifiedAt,
           width: source.width,
@@ -99,7 +101,7 @@ export async function scanDirectory(root: string, options: ScanOptions = {}): Pr
           kind: 'ERROR',
           absolutePath,
           filename,
-          extension,
+          extension: videoExtension,
           fileSize: 0,
           modifiedAt: 0,
           mediaKind: 'VIDEO',

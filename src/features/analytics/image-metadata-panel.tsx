@@ -26,6 +26,8 @@ const number = (value: number | null) =>
     ? '—'
     : new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(value);
 
+const whole = (value: number | null) => number(value === null ? null : Math.round(value));
+
 export function ImageMetadataPanel({
   workspaceId,
   metadata,
@@ -98,7 +100,13 @@ export function ImageMetadataPanel({
   };
 
   const exportMetadata = async (format: 'CSV' | 'JSON' | 'MARKDOWN') => {
-    const result = await exportImageMetadataAction(workspaceId, format);
+    let result: Awaited<ReturnType<typeof exportImageMetadataAction>>;
+    try {
+      result = await exportImageMetadataAction(workspaceId, format);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Metadata export failed.');
+      return;
+    }
     if (!result.ok || !result.content) {
       setMessage(result.error ?? 'Metadata export failed.');
       return;
@@ -117,10 +125,8 @@ export function ImageMetadataPanel({
     <Panel>
       <PanelHeader className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <PanelTitle>Image Metadata & Resolution Analysis</PanelTitle>
-          <p className="mt-1 text-meta text-muted">
-            Original imported files · dimensions read from image headers · sources remain unchanged
-          </p>
+          <PanelTitle>Image files</PanelTitle>
+          <p className="mt-1 text-meta text-muted">Sizes and formats of your source photos</p>
         </div>
         <div className="flex flex-wrap gap-2">
           <Button
@@ -134,7 +140,7 @@ export function ImageMetadataPanel({
             ) : (
               <Play className="h-3.5 w-3.5" />
             )}
-            Analyze Existing Images ({metadata.pendingImages})
+            Analyze new ({metadata.pendingImages})
           </Button>
           <Button
             size="sm"
@@ -142,7 +148,7 @@ export function ImageMetadataPanel({
             onClick={() => void analyze(true)}
             disabled={busy || metadata.failedImages === 0}
           >
-            <RefreshCw className="h-3.5 w-3.5" /> Retry Failed ({metadata.failedImages})
+            <RefreshCw className="h-3.5 w-3.5" /> Retry failed ({metadata.failedImages})
           </Button>
           <Button
             size="sm"
@@ -150,7 +156,7 @@ export function ImageMetadataPanel({
             onClick={() => void analyze(true, true)}
             disabled={busy || metadata.totalImages === 0}
           >
-            <RefreshCw className="h-3.5 w-3.5" /> Verify All Sources
+            <RefreshCw className="h-3.5 w-3.5" /> Verify all
           </Button>
           {busy && (
             <Button
@@ -172,7 +178,7 @@ export function ImageMetadataPanel({
             <Download className="h-3.5 w-3.5" /> JSON
           </Button>
           <Button size="sm" variant="secondary" onClick={() => void exportMetadata('MARKDOWN')}>
-            <Download className="h-3.5 w-3.5" /> Generate Image Resolution Report
+            <Download className="h-3.5 w-3.5" /> Report
           </Button>
         </div>
       </PanelHeader>
@@ -185,7 +191,7 @@ export function ImageMetadataPanel({
               </p>
             )}
             {busy && (
-              <div className="h-1.5 overflow-hidden rounded bg-elevated">
+              <div className="h-1.5 overflow-hidden rounded bg-border">
                 <div
                   className="h-full bg-primary transition-[width]"
                   style={{
@@ -197,7 +203,7 @@ export function ImageMetadataPanel({
             {message && <p>{message}</p>}
           </div>
         )}
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-6">
+        <dl className="grid grid-cols-2 gap-x-6 gap-y-3 md:grid-cols-3 xl:grid-cols-5">
           {[
             ['Total source files', metadata.totalImages],
             ['Imported image records', metadata.importedImageRecords],
@@ -207,22 +213,20 @@ export function ImageMetadataPanel({
             ['Unique resolutions', metadata.uniqueResolutions],
             [
               'Average resolution',
-              `${number(metadata.averageWidth)} × ${number(metadata.averageHeight)}`,
+              `${whole(metadata.averageWidth)} × ${whole(metadata.averageHeight)}`,
             ],
             ['Most common resolution', metadata.mostCommonResolution ?? '—'],
             ['Total storage', bytes(metadata.totalStorageBytes)],
           ].map(([label, value]) => (
-            <div key={label} className="rounded-lg border border-border bg-elevated px-3 py-2.5">
-              <div className="metric-label">{label}</div>
-              <div className="mt-1 truncate font-mono text-body tabular-nums" title={String(value)}>
-                {value}
-              </div>
+            <div key={label}>
+              <dt className="text-meta text-muted">{label}</dt>
+              <dd className="mt-0.5 font-mono text-body tabular-nums">{value}</dd>
             </div>
           ))}
-        </div>
+        </dl>
         <div className="max-w-xl">
           <h3 className="mb-2 text-meta font-medium uppercase tracking-wide text-muted">
-            File Size Distribution
+            File sizes
           </h3>
           <div className="space-y-2">
             {metadata.fileSizeDistribution.map((row) => (
@@ -231,7 +235,7 @@ export function ImageMetadataPanel({
                 className="grid grid-cols-[5rem_1fr_8rem] items-center gap-2 text-meta"
               >
                 <span className="font-mono">{row.range}</span>
-                <div className="h-2 bg-elevated">
+                <div className="h-2 bg-border">
                   <div className="h-full bg-primary" style={{ width: `${row.percent}%` }} />
                 </div>
                 <span className="text-right font-mono">
@@ -244,11 +248,11 @@ export function ImageMetadataPanel({
         <div className="grid gap-4 xl:grid-cols-2">
           <section>
             <h3 className="mb-2 text-meta font-medium uppercase tracking-wide text-muted">
-              Exact Resolution Distribution
+              Resolutions
             </h3>
-            <div className="max-h-72 overflow-auto rounded border border-border">
+            <div className="max-h-72 overflow-auto">
               <table className="w-full text-meta">
-                <thead className="sticky top-0 bg-elevated text-left text-muted">
+                <thead className="sticky top-0 bg-surface text-left text-muted">
                   <tr>
                     {['Resolution', 'Width', 'Height', 'Images', 'Percentage'].map((column) => (
                       <th key={column} className="px-3 py-2">
@@ -302,11 +306,11 @@ export function ImageMetadataPanel({
           <div className="space-y-4">
             <section>
               <h3 className="mb-2 text-meta font-medium uppercase tracking-wide text-muted">
-                Aspect Ratio Distribution
+                Aspect ratios
               </h3>
-              <div className="rounded border border-border">
+              <div className="max-h-72 overflow-auto">
                 <table className="w-full text-meta">
-                  <thead className="text-left text-muted">
+                  <thead className="sticky top-0 bg-surface text-left text-muted">
                     <tr>
                       <th className="px-3 py-2">Ratio</th>
                       <th className="px-3 py-2">Images</th>
@@ -354,9 +358,9 @@ export function ImageMetadataPanel({
             </section>
             <section>
               <h3 className="mb-2 text-meta font-medium uppercase tracking-wide text-muted">
-                Detected File Formats
+                Formats
               </h3>
-              <div className="rounded border border-border">
+              <div>
                 <table className="w-full text-meta">
                   <thead className="text-left text-muted">
                     <tr>
@@ -380,9 +384,9 @@ export function ImageMetadataPanel({
           </div>
         </div>
         <div className="grid gap-4 md:grid-cols-2">
-          <section className="rounded border border-border p-3">
+          <section>
             <h3 className="mb-2 text-meta font-medium uppercase tracking-wide text-muted">
-              File Size Statistics
+              Ranges
             </h3>
             <dl className="grid grid-cols-2 gap-2 text-meta">
               <dt>Total storage</dt>
@@ -410,9 +414,9 @@ export function ImageMetadataPanel({
               </dd>
             </dl>
           </section>
-          <section className="rounded border border-border p-3">
+          <section>
             <h3 className="mb-2 text-meta font-medium uppercase tracking-wide text-muted">
-              Metadata Validation
+              Problems found
             </h3>
             <p className="mb-2 text-meta text-text-secondary">
               Duplicate content groups: {metadata.duplicateGroups.length} · additional source files:{' '}

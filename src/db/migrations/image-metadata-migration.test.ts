@@ -22,10 +22,11 @@ describe('image metadata migrations', () => {
     expect(sql).toMatch(/ADD `mime_type` text/);
   });
 
-  it('creates a uniquely keyed duplicate source inventory', async () => {
+  // Some databases got this table before the migration existed.
+  it('creates a uniquely keyed duplicate source inventory unless present', async () => {
     const sql = await migration('0004_add_source_image_duplicates.sql');
-    expect(sql).toMatch(/CREATE TABLE `source_image_duplicates`/);
-    expect(sql).toMatch(/CREATE UNIQUE INDEX `source_image_duplicates_path_uq`/);
+    expect(sql).toMatch(/CREATE TABLE IF NOT EXISTS `source_image_duplicates`/);
+    expect(sql).toMatch(/CREATE UNIQUE INDEX IF NOT EXISTS `source_image_duplicates_path_uq`/);
     expect(sql).toMatch(/ON UPDATE no action ON DELETE set null/);
   });
 

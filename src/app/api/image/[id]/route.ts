@@ -1,5 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { NextResponse } from 'next/server';
+import sharp from 'sharp';
+import { isMultiUserEnabled } from '@/core/auth/config';
+import { currentUser } from '@/core/auth/session';
 import { ensureDatabaseReady } from '@/db/bootstrap';
 import { imageRepo, workspaceRepo } from '@/db/repositories';
 import { isInside } from '@/core/filesystem/paths';
@@ -11,6 +14,7 @@ import { isInside } from '@/core/filesystem/paths';
  * through this route. Security: we only ever serve a file that (a) is a known
  * image row and (b) still resolves inside its workspace's read-only source
  * folder — never an arbitrary path. Source images are never modified.
+ * `?thumb` returns a small upright copy for lists.
  */
 
 export const runtime = 'nodejs';
@@ -30,7 +34,11 @@ const MIME: Record<string, string> = {
   webm: 'video/webm',
 };
 
-export async function GET(_req: Request, { params }: { params: { id: string } }) {
+export async function GET(req: Request, props: { params: Promise<{ id: string }> }) {
+  const params = await props.params;
+  if (isMultiUserEnabled() && !(await currentUser())) {
+    return new NextResponse('Sign in required', { status: 401 });
+  }
   ensureDatabaseReady();
 
   const image = imageRepo.getImage(params.id);
@@ -42,6 +50,21 @@ export async function GET(_req: Request, { params }: { params: { id: string } })
   // Confine reads to the workspace source tree.
   if (!isInside(ws.sourceDir, image.originalPath)) {
     return new NextResponse('Forbidden', { status: 403 });
+  }
+
+  if (new URL(req.url).searchParams.has('thumb')) {
+    try {
+      const thumb = await sharp(image.originalPath, { failOn: 'none' })
+        .rotate()
+        .resize(96, 96, { fit: 'cover' })
+        .webp()
+        .toBuffer();
+      return new NextResponse(new Uint8Array(thumb), {
+        headers: { 'Content-Type': 'image/webp', 'Cache-Control': 'private, max-age=3600' },
+      });
+    } catch {
+      return new NextResponse('No preview', { status: 415 });
+    }
   }
 
   try {

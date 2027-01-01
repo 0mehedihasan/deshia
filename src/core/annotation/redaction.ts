@@ -17,14 +17,6 @@ export const MIN_NORMALIZED_RADIUS = 5e-3;
 /** Upper sanity bound on the normalized radius (a face never fills 2× width). */
 export const MAX_NORMALIZED_RADIUS = 2;
 
-/** True when a redaction circle is finite, in-range, and above the min radius. */
-export function isValidRedaction(circle: RedactionCircle): boolean {
-  const { cx, cy, r } = circle;
-  if (![cx, cy, r].every((n) => Number.isFinite(n))) return false;
-  if (cx < 0 || cx > 1 || cy < 0 || cy > 1) return false;
-  return r >= MIN_NORMALIZED_RADIUS && r <= MAX_NORMALIZED_RADIUS;
-}
-
 /**
  * Clamp a redaction back into range while preserving its id. Returns null if the
  * center is non-finite or the radius is below the mis-click threshold (so a bare

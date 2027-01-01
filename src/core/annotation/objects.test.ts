@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   createObject,
   duplicateObject,
+  fitInsideImage,
   geometryTypeOf,
   insertGeometryPoint,
   isValidGeometry,
@@ -166,5 +167,19 @@ describe('annotation objects', () => {
     expect(restored).toEqual(original);
     expect(parseObjects('{"not":"an array"}')).toEqual([]);
     expect(parseObjects('[{"id":"x","labelId":"x","geometry":{"kind":"nope"}}]')).toEqual([]);
+  });
+
+  it('moves a shape back inside the image without shrinking it', () => {
+    const size = { width: 100, height: 50 };
+    const g = fitInsideImage(
+      { kind: 'box', box: { xMin: 0.9, yMin: -0.2, xMax: 1.1, yMax: 0.1 } },
+      size,
+    );
+    expect(g.kind).toBe('box');
+    if (g.kind !== 'box') return;
+    expect(g.box.xMin).toBeCloseTo(0.8);
+    expect(g.box.xMax).toBeCloseTo(1);
+    expect(g.box.yMin).toBeCloseTo(0);
+    expect(g.box.yMax).toBeCloseTo(0.3);
   });
 });

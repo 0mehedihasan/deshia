@@ -48,6 +48,21 @@ describe('original image metadata', () => {
     },
   );
 
+  it('rejects a HEIF photo whose header reads but whose pixels do not decode', async () => {
+    root = await mkdtemp(path.join(os.tmpdir(), 'deshia-image-heif-'));
+    const heif = await sharp({
+      create: { width: 64, height: 48, channels: 3, background: '#445566' },
+    })
+      .avif()
+      .toBuffer();
+    const good = path.join(root, 'good.heic');
+    const bad = path.join(root, 'bad.heic');
+    await writeFile(good, heif);
+    await writeFile(bad, heif.subarray(0, -20));
+    await expect(readImageMetadata(good)).resolves.toMatchObject({ width: 64, height: 48 });
+    await expect(readImageMetadata(bad)).rejects.toThrow(/Convert it to JPG/);
+  });
+
   it('hashes original bytes and reports corrupt files as scan errors', async () => {
     root = await mkdtemp(path.join(os.tmpdir(), 'deshia-image-corrupt-'));
     const file = path.join(root, 'bad.jpg');

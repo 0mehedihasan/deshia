@@ -1,44 +1,42 @@
 import { notFound } from 'next/navigation';
+import { requirePageUser } from '@/core/auth/session';
 import { ensureDatabaseReady } from '@/db/bootstrap';
-import {
-  annotationRepo,
-  imageRepo,
-  objectRepo,
-  schemaRepo,
-  workspaceRepo,
-} from '@/db/repositories';
+import { annotationRepo, imageRepo, schemaRepo, workspaceRepo } from '@/db/repositories';
+import { readOrientation, uprightSize } from '@/core/scanner/metadata';
 import { nextImageToPresent } from '@/core/recovery/detect';
-import { getBuiltInSchema } from '@/schemas';
+import { getBuiltInSchema, RICKSHAW_SCHEMA } from '@/schemas';
 import { AnnotationWorkbench } from '@/features/annotation/annotation-workbench';
 import type { AnnotationState, ImageStatus } from '@/types/domain';
 
 export const dynamic = 'force-dynamic';
 
-export default function AnnotatePage({
-  params,
-  searchParams,
-}: {
-  params: { id: string };
-  searchParams: { image?: string };
+export default async function AnnotatePage(props: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ image?: string }>;
 }) {
+  const params = await props.params;
+  const searchParams = await props.searchParams;
+  await requirePageUser();
   ensureDatabaseReady();
   const ws = workspaceRepo.getWorkspace(params.id);
   if (!ws) notFound();
 
-  const schema = getBuiltInSchema(ws.schemaId);
-  if (!schema) notFound();
+  // The component workflow needs a flat schema; custom schemas only drive Objects mode.
+  const schema = getBuiltInSchema(ws.schemaId) ?? RICKSHAW_SCHEMA;
 
   // Target image: explicit query param, else the next image to present.
   const targetId = searchParams.image ?? nextImageToPresent(ws.id)?.image.id ?? null;
   const image = targetId ? imageRepo.getImage(targetId) : undefined;
 
   const existing: AnnotationState | undefined = image
-    ? (() => {
-        const state = annotationRepo.getAnnotationByImage(image.id);
-        if (!state) return undefined;
-        return { ...state, objects: objectRepo.getObjectsForImage(image.id) };
-      })()
+    ? annotationRepo.getAnnotationByImage(image.id)
     : undefined;
+
+  const encoded = { width: image?.width ?? 0, height: image?.height ?? 0 };
+  const displaySize =
+    image && image.mediaKind !== 'VIDEO'
+      ? uprightSize(encoded, await readOrientation(image.originalPath))
+      : encoded;
 
   const customSchema = schemaRepo.getDefinition(ws.schemaId);
   const counts = imageRepo.statusCounts(ws.id);
@@ -66,6 +64,7 @@ export default function AnnotatePage({
               filename: image.originalFilename,
               width: image.width,
               height: image.height,
+              displaySize,
               status: image.status as ImageStatus,
               extension: image.extension,
               detectedFormat: image.detectedFormat,

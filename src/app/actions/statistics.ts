@@ -2,7 +2,8 @@
 
 import { ensureDatabaseReady } from '@/db/bootstrap';
 import { analyticsRepo, imageRepo, workspaceRepo } from '@/db/repositories';
-import { getBuiltInSchema } from '@/schemas';
+import { getBuiltInSchema, RICKSHAW_SCHEMA } from '@/schemas';
+import { requireUser } from '@/core/auth/session';
 import {
   calculateDatasetStatistics,
   type StatisticsBox,
@@ -23,11 +24,11 @@ export async function generateStatisticsSnapshot(
   workspaceId: string,
 ): Promise<{ ok: boolean; path?: string; error?: string }> {
   try {
+    await requireUser();
     ensureDatabaseReady();
     const ws = workspaceRepo.getWorkspace(workspaceId);
     if (!ws) return { ok: false, error: 'Workspace not found.' };
-    const schema = getBuiltInSchema(ws.schemaId);
-    if (!schema) return { ok: false, error: 'Workspace schema is unavailable.' };
+    const schema = getBuiltInSchema(ws.schemaId) ?? RICKSHAW_SCHEMA;
     const rows = analyticsRepo.getWorkspaceAnalyticsRows(ws.id);
     const snapshot = {
       timestamp: new Date().toISOString(),
@@ -69,6 +70,7 @@ export async function analyzeExistingImagesAction(
   done: boolean;
   total: number;
 }> {
+  await requireUser();
   ensureDatabaseReady();
   const ws = workspaceRepo.getWorkspace(workspaceId);
   if (!ws)
@@ -148,6 +150,7 @@ export async function exportImageMetadataAction(
   content?: string;
   error?: string;
 }> {
+  await requireUser();
   ensureDatabaseReady();
   const ws = workspaceRepo.getWorkspace(workspaceId);
   if (!ws) return { ok: false, error: 'Workspace not found.' };

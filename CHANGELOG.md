@@ -7,8 +7,71 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Zoom and pan in Components mode**, with the same buttons and wheel as Objects.
+- **Keyboard shortcuts**: A/D previous/next, Ctrl/Cmd+S save, Ctrl/Cmd+Enter submit,
+  1–9 draw a component, +/−/F zoom, [ and ] hide a side panel. See the manual.
+- The dashboard list shows photo previews, and a click anywhere on a row opens it.
+- Redesigned screens: more room for the photo, Statistics split into four tabs with
+  the key numbers first, a compact schema outline, and readable light-mode colors.
+- **Folders** can be changed in Settings after they move. Photos are matched by
+  content, a wrong folder is refused, and the dashboard says when one is missing.
+- **Restore a backup** on the start screen checks a snapshot, keeps a copy of the
+  current data, then replaces it.
+- **Export all again** on the dashboard rewrites the files of every annotated
+  image, with progress and a stop button.
+- **Video export**: Submit writes CVAT for video 1.1 XML and a native project.
+- The dashboard's image list can be searched and filtered by status.
+
 ### Fixed
 
+- Changing a component's visibility also applies to the boxes already drawn for
+  it, so parts marked not visible stay out of the export.
+- Objects drawn at the same moment in two windows no longer share an id, which
+  made the second save fail; the dashboard always shows the last save.
+- HEIC photos that cannot be decoded are reported on scan instead of failing at
+  submit.
+- Submitting an image twice within one second no longer confuses which export is
+  the latest.
+- Node.js 22 or newer is required, as the SQLite package already did.
+- A missing output folder is reported instead of being created again silently.
+- Videos imported without ffmpeg get their size on the next rescan after it is
+  installed.
+- **Database upgrades**: a failed upgrade is reported instead of ignored, and
+  databases that already had the duplicate-photo table upgrade normally.
+- **Datasets**: editing an exported image reopens it until it is submitted again;
+  photos changed after import are not exported; moved photos are found on rescan;
+  an output folder in use cannot be given to a second workspace; switching export
+  mode keeps the shared `classes.txt`.
+- **Backups** are complete copies even while saving, with safe restore steps.
+- **Security**: the server listens on this computer only. In multi-user mode every
+  workspace page needs a session and only admins delete workspaces. Next.js 15,
+  React 19, Sharp, Drizzle, Zod and Playwright updated for security fixes.
+- **Desktop**: a rebuilt app with the same version runs its new server, and the
+  Windows build finds its bundled Node.
+- **Video**: late frames of fixed-rate MP4/MOV files open without decoding the
+  whole video first.
+- **Saving**: drafts save strictly one after another, edits are flushed when you
+  leave an image by any route, and a failed save shows its reason and keeps you
+  on the image. Crash recovery compares content, so it is offered only when work
+  would otherwise be lost; Restore and Reset can be undone.
+- **Video**: videos are imported again (they were scanned, then silently
+  dropped), and frames decode with current ffmpeg releases.
+- **Exports**: photos with an EXIF rotation export upright with matching
+  coordinates; the CVAT archive contains the redacted image, never the original;
+  Objects exports have their own YOLO `classes.txt`; Submit exports the layer
+  you are working in and says what is left out.
+- **Imports**: CVAT 1.1 files, archived labels and typed attributes import
+  correctly, and skipped objects are counted.
+- **Canvas**: dragging, resizing and rotating keep a shape's true position, also
+  at the image edge; the image is fitted beside the tool rail; Delete removes the
+  whole unlocked selection in one undo step.
+- **Schema editor**: edits are stored before every action, duplicate attribute
+  keys are rejected, and built-in schemas can be selected.
+- **Appearance**: tinted backgrounds and button text colors render again, the
+  chosen theme is remembered, label and object names are readable, and light mode
+  no longer hides progress bars and the active tab.
 - Initialized per-label visibility/lock state before the canvas derives its
   objects, removing a runtime error when switching to the Objects editor.
 - Path drawing no longer loses vertices when successive clicks trigger the

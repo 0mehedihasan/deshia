@@ -58,6 +58,32 @@ export function parseVideoProbe(json: string): VideoProbe | null {
   };
 }
 
+/**
+ * Seconds from the start of the file to just before `frame`, or null when frame
+ * numbers do not map to fixed times. Only a container that counts its frames
+ * (MP4, MOV) gives a true average rate; others just repeat the nominal one.
+ */
+export function seekSecondsForFrame(json: string, frame: number): number | null {
+  try {
+    const doc = JSON.parse(json) as {
+      streams?: Array<Record<string, unknown>>;
+      format?: Record<string, unknown>;
+    };
+    const stream = doc.streams?.find((s) => s.codec_type === 'video');
+    const rate = stream?.r_frame_rate;
+    if (!stream || !positiveNumber(stream.nb_frames)) return null;
+    if (typeof rate !== 'string' || rate !== stream.avg_frame_rate) return null;
+    const [num, den] = rate.split('/').map(Number);
+    const fps = num! / den!;
+    // ffmpeg seeks relative to the start of the file, which can precede the video.
+    const offset = Number(stream.start_time) - Number(doc.format?.start_time);
+    const seconds = offset + (frame - 0.5) / fps;
+    return Number.isFinite(seconds) && fps > 0 && seconds > 0 ? seconds : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Parse an ffmpeg error stream into a short, user-safe message. */
 export function describeFfmpegError(stderr: string): string {
   const lines = stderr

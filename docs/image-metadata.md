@@ -30,7 +30,8 @@ its dimensions must never replace source resolution metadata.
 
 The import suffix allowlist remains JPG/JPEG, PNG, WEBP, HEIC, and HEIF. Format
 and MIME are detected from content through Sharp rather than guessed from the
-suffix. HEIC/HEIF support depends on the libvips codecs bundled with the local
+suffix. A HEIC/HEIF photo that cannot be decoded is listed as an error on scan.
+Support depends on the libvips codecs bundled with the local
 Sharp build; unsupported/corrupt files become failed metadata records with a
 visible error. No fallback dimensions are invented.
 

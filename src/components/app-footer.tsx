@@ -1,10 +1,8 @@
 import { Github } from 'lucide-react';
 
 /**
- * App-wide attribution footer. Rendered at the bottom of every screen so the
- * author credit is always present. Styling stays inside the design system —
- * semantic tokens only, Geist Mono for the technical handle — and the `compact`
- * variant keeps the full-height annotation workbench from losing canvas space.
+ * App-wide attribution footer, on every screen except the annotation workbench,
+ * where the photo needs the space. `compact` is for other full-height screens.
  */
 
 const GITHUB_PROFILE_URL = 'https://github.com/0mehedihasan';

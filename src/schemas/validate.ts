@@ -19,10 +19,13 @@ const componentSchema = z
     box: z.enum(['required', 'optional', 'none']),
     allowedVisibilities: z.array(visibilitySchema).min(1),
     hint: z.string().max(240).optional(),
-    entityInstance: z.object({
-      type: z.string().min(1).max(64).regex(KEY_RE),
-      categoryKey: z.string().min(1).max(64).regex(KEY_RE),
-    }).strict().optional(),
+    entityInstance: z
+      .object({
+        type: z.string().min(1).max(64).regex(KEY_RE),
+        categoryKey: z.string().min(1).max(64).regex(KEY_RE),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -77,19 +80,6 @@ export function validateSchema(input: unknown): SchemaValidationResult {
   }
   return {
     ok: false,
-    errors: parsed.error.issues.map(
-      (i) => `${i.path.join('.') || '(root)'}: ${i.message}`,
-    ),
+    errors: parsed.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`),
   };
-}
-
-/** Parse a JSON string into a validated schema. Never throws. */
-export function parseSchemaJson(json: string): SchemaValidationResult {
-  let value: unknown;
-  try {
-    value = JSON.parse(json);
-  } catch (err) {
-    return { ok: false, errors: [`invalid JSON: ${(err as Error).message}`] };
-  }
-  return validateSchema(value);
 }

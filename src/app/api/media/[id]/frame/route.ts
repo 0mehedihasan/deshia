@@ -1,4 +1,6 @@
 import { NextResponse } from 'next/server';
+import { isMultiUserEnabled } from '@/core/auth/config';
+import { currentUser } from '@/core/auth/session';
 import { ensureDatabaseReady } from '@/db/bootstrap';
 import { imageRepo, workspaceRepo } from '@/db/repositories';
 import { isInside } from '@/core/filesystem/paths';
@@ -14,7 +16,11 @@ import { decodeVideoFrame } from '@/core/video/ffmpeg';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-export async function GET(request: Request, { params }: { params: { id: string } }) {
+export async function GET(request: Request, props: { params: Promise<{ id: string }> }) {
+  const params = await props.params;
+  if (isMultiUserEnabled() && !(await currentUser())) {
+    return new NextResponse('Sign in required', { status: 401 });
+  }
   ensureDatabaseReady();
   const media = imageRepo.getImage(params.id);
   if (!media) return new NextResponse('Not found', { status: 404 });

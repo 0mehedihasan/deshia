@@ -58,21 +58,15 @@ export function moveNode(
   id: string,
   direction: 'up' | 'down',
 ): SchemaNode[] {
-  const splice = (nodes: SchemaNode[]): boolean => {
-    const index = nodes.findIndex((n) => n.id === id);
-    if (index >= 0) {
-      const target = direction === 'up' ? index - 1 : index + 1;
-      if (target < 0 || target >= nodes.length) return false;
-      const copy = [...nodes];
-      const [moved] = copy.splice(index, 1);
-      copy.splice(target, 0, moved!);
-      nodes.splice(0, nodes.length, ...copy);
-      return true;
-    }
-    return nodes.some((n) => n.children.length > 0 && splice(n.children));
-  };
+  const index = roots.findIndex((n) => n.id === id);
+  if (index < 0) {
+    return roots.map((n) =>
+      n.children.length === 0 ? n : { ...n, children: moveNode(n.children, id, direction) },
+    );
+  }
   const copy = [...roots];
-  splice(copy);
+  const target = direction === 'up' ? index - 1 : index + 1;
+  if (target >= 0 && target < copy.length) copy.splice(target, 0, ...copy.splice(index, 1));
   return copy;
 }
 
@@ -83,11 +77,9 @@ export function upsertAttribute(
   attribute: AttributeDef,
 ): SchemaNode[] {
   return mapTree(roots, nodeId, (node) => {
-    const exists = node.attributes?.some((a) => a.id === attribute.id || a.key === attribute.key);
+    const exists = node.attributes?.some((a) => a.id === attribute.id);
     const attributes = exists
-      ? (node.attributes ?? []).map((a) =>
-          a.id === attribute.id || a.key === attribute.key ? attribute : a,
-        )
+      ? (node.attributes ?? []).map((a) => (a.id === attribute.id ? attribute : a))
       : [...(node.attributes ?? []), attribute];
     return { ...node, attributes };
   });

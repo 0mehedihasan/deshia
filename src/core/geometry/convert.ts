@@ -1,7 +1,7 @@
 import type { ImageSize, NormalizedBox } from '@/types/domain';
 import type { Geometry, NormPoint } from './types';
-import { rotatedBoxBounds, rotatedBoxCorners, rotatedBoxCenter } from './rotated-box';
-import { vertexBounds, polygonCentroid, pointBounds } from './shapes';
+import { rotatedBoxBounds, rotatedBoxCorners } from './rotated-box';
+import { vertexBounds, pointBounds } from './shapes';
 import { ellipseBounds } from './extended-shapes';
 
 /**
@@ -27,36 +27,9 @@ export function geometryBounds(g: Geometry, size: ImageSize): NormalizedBox {
     case 'cuboid':
       return vertexBounds(g.points);
     case 'ellipse':
-      return ellipseBounds(g);
+      return ellipseBounds(g, size);
     default:
       return { xMin: 0, yMin: 0, xMax: 0, yMax: 0 };
-  }
-}
-
-/** Representative center of any geometry (for labels / rotation pivots). */
-export function geometryCenter(g: Geometry, _size: ImageSize): NormPoint {
-  switch (g.kind) {
-    case 'box':
-      return { x: (g.box.xMin + g.box.xMax) / 2, y: (g.box.yMin + g.box.yMax) / 2 };
-    case 'rotated_box':
-      return rotatedBoxCenter(g);
-    case 'polygon':
-      return polygonCentroid(g.points);
-    case 'polyline': {
-      const b = vertexBounds(g.points);
-      return { x: (b.xMin + b.xMax) / 2, y: (b.yMin + b.yMax) / 2 };
-    }
-    case 'point':
-      return g.point;
-    case 'points':
-    case 'cuboid': {
-      const b = vertexBounds(g.points);
-      return { x: (b.xMin + b.xMax) / 2, y: (b.yMin + b.yMax) / 2 };
-    }
-    case 'ellipse':
-      return { x: g.cx, y: g.cy };
-    default:
-      return { x: 0, y: 0 };
   }
 }
 
@@ -94,9 +67,12 @@ export function geometryToPolygon(g: Geometry, size: ImageSize): NormPoint[] {
       const s = Math.sin(rad);
       return Array.from({ length: steps }, (_, i) => {
         const t = (i / steps) * Math.PI * 2;
-        const lx = Math.cos(t) * g.rx;
-        const ly = Math.sin(t) * g.ry;
-        return { x: g.cx + lx * c - ly * s, y: g.cy + lx * s + ly * c };
+        const lx = Math.cos(t) * g.rx * size.width;
+        const ly = Math.sin(t) * g.ry * size.height;
+        return {
+          x: g.cx + (lx * c - ly * s) / size.width,
+          y: g.cy + (lx * s + ly * c) / size.height,
+        };
       });
     }
     default:

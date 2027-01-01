@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { stat } from 'node:fs/promises';
 import sharp from 'sharp';
-import { SUPPORTED_EXTENSIONS, type SupportedExtension } from '@/types/domain';
+import { SUPPORTED_EXTENSIONS, type ImageSize, type SupportedExtension } from '@/types/domain';
 import { sha256OfFile } from './checksum';
 
 /**
@@ -62,16 +62,45 @@ export async function readImageMetadata(filePath: string): Promise<ImageMetadata
     throw new Error(`Could not read image dimensions: ${filePath}`);
   }
   const detectedFormat = meta.format.toLowerCase();
+  if (detectedFormat === 'heif') {
+    // The header of an iPhone HEIC reads fine even when its pixels cannot be decoded.
+    await sharp(filePath, { failOn: 'none' })
+      .stats()
+      .catch(() => {
+        throw new Error('This HEIC/HEIF photo cannot be decoded here. Convert it to JPG or PNG.');
+      });
+  }
   const mimeType = MIME_BY_FORMAT[detectedFormat];
   if (!mimeType) throw new Error(`Unsupported detected image format: ${detectedFormat}`);
-  const colorMode = meta.space
-    ? `${meta.space}, ${meta.channels ?? 'unknown'} channels`
-    : null;
-  return { width: meta.width, height: meta.height, extension: ext, detectedFormat, mimeType, colorMode };
+  const colorMode = meta.space ? `${meta.space}, ${meta.channels ?? 'unknown'} channels` : null;
+  return {
+    width: meta.width,
+    height: meta.height,
+    extension: ext,
+    detectedFormat,
+    mimeType,
+    colorMode,
+  };
+}
+
+/** EXIF orientation (1–8) of an image file; 1 when absent or unreadable. */
+export async function readOrientation(filePath: string): Promise<number> {
+  const meta = await sharp(filePath, { failOn: 'none' })
+    .metadata()
+    .catch(() => null);
+  return meta?.orientation ?? 1;
+}
+
+/** Encoded size → the size browsers display: orientations 5–8 swap the axes. */
+export function uprightSize(size: ImageSize, orientation: number): ImageSize {
+  return orientation >= 5 ? { width: size.height, height: size.width } : size;
 }
 
 /** Inspect original bytes without modifying the source. An optional expected hash detects replacement since import. */
-export async function analyzeSourceImage(filePath: string, expectedChecksum?: string): Promise<AnalyzedSourceImage> {
+export async function analyzeSourceImage(
+  filePath: string,
+  expectedChecksum?: string,
+): Promise<AnalyzedSourceImage> {
   const [fileInfo, metadata, checksum] = await Promise.all([
     stat(filePath),
     readImageMetadata(filePath),

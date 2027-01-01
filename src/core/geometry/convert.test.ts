@@ -1,11 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ImageSize } from '@/types/domain';
-import {
-  geometryBounds,
-  geometryCenter,
-  geometryToPolygon,
-  isRotatedGeometry,
-} from '@/core/geometry/convert';
+import { geometryBounds, geometryToPolygon, isRotatedGeometry } from '@/core/geometry/convert';
 import type { Geometry } from '@/core/geometry/types';
 
 const SIZE: ImageSize = { width: 100, height: 100 };
@@ -40,14 +35,5 @@ describe('geometry convert/bounds dispatch', () => {
     expect(isRotatedGeometry({ kind: 'box', box: { xMin: 0, yMin: 0, xMax: 1, yMax: 1 } })).toBe(
       false,
     );
-  });
-
-  it('computes a representative center', () => {
-    const c = geometryCenter(
-      { kind: 'box', box: { xMin: 0, yMin: 0, xMax: 0.4, yMax: 0.6 } },
-      SIZE,
-    );
-    expect(c.x).toBeCloseTo(0.2, 6);
-    expect(c.y).toBeCloseTo(0.3, 6);
   });
 });

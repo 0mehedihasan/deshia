@@ -31,7 +31,7 @@ export async function loginAction(email: string, password: string): Promise<Auth
     }
     const { token, hash } = newSessionToken();
     userRepo.createSession(user.id, hash, Date.now() + SESSION_DAYS * 86_400_000);
-    cookies().set(SESSION_COOKIE, token, {
+    (await cookies()).set(SESSION_COOKIE, token, {
       httpOnly: true,
       sameSite: 'lax',
       secure: process.env.NODE_ENV === 'production',
@@ -47,9 +47,9 @@ export async function loginAction(email: string, password: string): Promise<Auth
 
 export async function logoutAction(): Promise<AuthResult> {
   if (!isMultiUserEnabled()) return disabled();
-  const token = cookies().get(SESSION_COOKIE)?.value;
+  const token = (await cookies()).get(SESSION_COOKIE)?.value;
   if (token) userRepo.deleteSession(token);
-  cookies().delete(SESSION_COOKIE);
+  (await cookies()).delete(SESSION_COOKIE);
   revalidatePath('/');
   return { ok: true };
 }
@@ -59,7 +59,7 @@ export async function currentUserAction(): Promise<{
   user: { id: string; email: string; name: string; role: string } | null;
 }> {
   if (!isMultiUserEnabled()) return { enabled: false, user: null };
-  const user = currentUser();
+  const user = await currentUser();
   return {
     enabled: true,
     user: user ? { id: user.id, email: user.email, name: user.name, role: user.role } : null,
@@ -75,7 +75,7 @@ export async function listUsersAction(): Promise<
 > {
   if (!isMultiUserEnabled()) return disabled();
   try {
-    requireUser(['ADMIN']);
+    await requireUser(['ADMIN']);
     ensureDatabaseReady();
     return {
       ok: true,
@@ -100,7 +100,7 @@ export async function createUserAction(input: {
 }): Promise<AuthResult> {
   if (!isMultiUserEnabled()) return disabled();
   try {
-    requireUser(['ADMIN']);
+    await requireUser(['ADMIN']);
     if (input.password.length < 8)
       return { ok: false, error: 'Password must be at least 8 characters.' };
     if (!isRole(input.role)) return { ok: false, error: 'Unknown role.' };

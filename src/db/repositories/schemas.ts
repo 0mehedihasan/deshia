@@ -1,4 +1,4 @@
-import { and, desc, eq, ne, sql } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { schemaVersions, schemas, type SchemaRow, type SchemaVersionRow } from '@/db/schema';
 import { validateRecursiveSchema } from '@/schemas/nodes-validate';
@@ -114,6 +114,17 @@ export function getVersion(versionId: string): SchemaVersionRow | undefined {
   return db.select().from(schemaVersions).where(eq(schemaVersions.id, versionId)).get();
 }
 
+/** The version the schema editor opens: the draft in progress, else the active one. */
+export function getEditableVersion(schemaId: string): SchemaVersionRow | undefined {
+  return (
+    db
+      .select()
+      .from(schemaVersions)
+      .where(and(eq(schemaVersions.schemaId, schemaId), eq(schemaVersions.status, 'DRAFT')))
+      .get() ?? getActiveVersion(schemaId)
+  );
+}
+
 /** Resolve a schema id to its active definition (never throws on corrupt JSON). */
 export function getDefinition(schemaId: string): RecursiveSchema | null {
   const active = getActiveVersion(schemaId);
@@ -176,15 +187,6 @@ export function publishVersion(versionId: string): void {
   if (!version) throw new Error('Schema version not found.');
   if (version.status !== 'DRAFT') throw new Error('Only draft versions can be published.');
   db.transaction((tx) => {
-    const hasPublished = tx
-      .select({ id: schemaVersions.id })
-      .from(schemaVersions)
-      .where(
-        and(eq(schemaVersions.schemaId, version.schemaId), eq(schemaVersions.status, 'PUBLISHED')),
-      )
-      .limit(1)
-      .get();
-    if (hasPublished) throw new Error('This schema already has a published version.');
     tx.update(schemaVersions)
       .set({ status: 'PUBLISHED', publishedAt: Date.now(), updatedAt: Date.now() })
       .where(and(eq(schemaVersions.id, versionId), eq(schemaVersions.status, 'DRAFT')))
@@ -240,10 +242,6 @@ export function createDraft(schemaId: string): SchemaVersionRow {
       definitionJson: row.definitionJson,
     })
     .run();
-  db.update(schemas)
-    .set({ currentVersion: nextVersion, updatedAt: Date.now() })
-    .where(eq(schemas.id, schemaId))
-    .run();
   return getVersion(row.id)!;
 }
 
@@ -271,32 +269,4 @@ export function importSchema(definition: RecursiveSchema, name?: string): Schema
     description: definition.description ?? null,
     definition: { ...definition, id, version: 1 },
   });
-}
-
-/** Error if a published version would be touched — used by tests/UI guards. */
-export function assertVersionEditable(versionId: string): void {
-  const version = getVersion(versionId);
-  if (!version || version.status !== 'DRAFT') {
-    throw new Error('Only an unpublished draft can be edited.');
-  }
-}
-
-/** Guard against accidental duplicate drafts at the DB level. */
-export function hasDraft(schemaId: string): boolean {
-  return !!db
-    .select({ id: schemaVersions.id })
-    .from(schemaVersions)
-    .where(and(eq(schemaVersions.schemaId, schemaId), eq(schemaVersions.status, 'DRAFT')))
-    .limit(1)
-    .get();
-}
-
-/** Count versions other than the given one (kept for reporting/cleanup checks). */
-export function otherVersionCount(schemaId: string, versionId: string): number {
-  const result = db
-    .select({ count: sql<number>`count(*)` })
-    .from(schemaVersions)
-    .where(and(eq(schemaVersions.schemaId, schemaId), ne(schemaVersions.id, versionId)))
-    .get();
-  return result?.count ?? 0;
 }

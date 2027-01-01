@@ -1,3 +1,4 @@
+import { requirePageUser } from '@/core/auth/session';
 import { ensureDatabaseReady } from '@/db/bootstrap';
 import { workspaceRepo } from '@/db/repositories';
 import { WelcomeScreen, type WorkspaceSummary } from '@/features/welcome/welcome-screen';
@@ -9,7 +10,8 @@ import { WelcomeScreen, type WorkspaceSummary } from '@/features/welcome/welcome
  */
 export const dynamic = 'force-dynamic';
 
-export default function HomePage() {
+export default async function HomePage() {
+  await requirePageUser();
   ensureDatabaseReady();
   const workspaces: WorkspaceSummary[] = workspaceRepo.listWorkspaces().map((w) => ({
     id: w.id,

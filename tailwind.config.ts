@@ -9,29 +9,37 @@ import type { Config } from 'tailwindcss';
  * is intentionally NOT expressed here — annotation box colors are assigned
  * deterministically at runtime, not via utility classes.
  */
+// Plain `var()` normally; mixed only for opacity modifiers such as `bg-error/10`,
+// which Tailwind cannot apply to a hex-valued CSS variable by itself.
+const token = (name: string) =>
+  (({ opacityValue }: { opacityValue?: string }) =>
+    opacityValue === undefined || opacityValue.startsWith('var(')
+      ? `var(${name})`
+      : `color-mix(in srgb, var(${name}) calc(${opacityValue} * 100%), transparent)`) as unknown as string;
+
 const config: Config = {
   darkMode: ['class'],
   content: ['./src/**/*.{ts,tsx}'],
   theme: {
     extend: {
       colors: {
-        bg: 'var(--bg)',
-        surface: 'var(--surface)',
-        elevated: 'var(--elevated)',
-        border: 'var(--border)',
-        'border-strong': 'var(--border-strong)',
-        text: 'var(--text)',
-        'text-secondary': 'var(--text-secondary)',
-        muted: 'var(--muted)',
+        bg: token('--bg'),
+        surface: token('--surface'),
+        elevated: token('--elevated'),
+        border: token('--border'),
+        'border-strong': token('--border-strong'),
+        text: token('--text'),
+        'text-secondary': token('--text-secondary'),
+        muted: token('--muted'),
         primary: {
-          DEFAULT: 'var(--primary)',
-          hover: 'var(--primary-hover)',
-          fg: 'var(--primary-fg)',
+          DEFAULT: token('--primary'),
+          hover: token('--primary-hover'),
+          fg: token('--primary-fg'),
         },
-        success: 'var(--success)',
-        warning: 'var(--warning)',
-        error: 'var(--error)',
-        ring: 'var(--ring)',
+        success: token('--success'),
+        warning: token('--warning'),
+        error: token('--error'),
+        ring: token('--ring'),
       },
       borderRadius: {
         sm: '6px',

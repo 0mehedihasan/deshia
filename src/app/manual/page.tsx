@@ -6,19 +6,30 @@ import { ThemeToggle } from '@/components/theme-toggle';
 export const metadata = { title: 'Manual · DeshiA' };
 
 const shortcuts = [
+  ['A / D', 'Previous / next image'],
+  ['Ctrl/Cmd + S', 'Save now'],
+  ['Ctrl/Cmd + Enter', 'Submit and open the next image'],
+  ['+ / − / F', 'Zoom in / zoom out / fit the photo to the screen'],
+  ['[ / ]', 'Hide or show the left / right panel'],
+  ['1–9 (Components)', 'Draw a box for the Nth component'],
   [
-    '1–9',
+    '1–9 (Objects)',
     'Pick object tool (Select, Rectangle, Rotated box, Ellipse, Polygon, Polyline, Point, Points, Cuboid)',
   ],
   ['Alt + 1–9', 'Pick the Nth label from the Labels panel'],
   ['?', 'Open this manual'],
-  ['Mouse wheel / middle drag', 'Zoom at pointer / pan the canvas'],
+  ['Shift + click', 'Add an object to the selection, or take it out'],
+  ['Enter', 'Finish the polygon or polyline being drawn'],
+  [
+    'Mouse wheel / middle drag',
+    'Zoom at pointer / pan the canvas (in Components, dragging an empty part of a zoomed photo pans too)',
+  ],
   ['Double-click edge / right-click vertex', 'Insert / delete a polygon vertex'],
   ['Ctrl/Cmd + Z', 'Undo the last draft change'],
   ['Ctrl/Cmd + Shift + Z', 'Redo'],
   ['Ctrl/Cmd + A', 'Select every object in the current frame'],
   ['Ctrl/Cmd + C / V', 'Copy and paste selected objects (offset by 2%)'],
-  ['Delete / Backspace', 'Remove the selected object, box or mosaic'],
+  ['Delete / Backspace', 'Remove the selected unlocked objects, box or mosaic'],
   ['Escape', 'Cancel drawing and clear selection'],
 ];
 

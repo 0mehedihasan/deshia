@@ -1,41 +1,39 @@
 import { notFound } from 'next/navigation';
+import { requirePageUser } from '@/core/auth/session';
 import { ensureDatabaseReady } from '@/db/bootstrap';
 import { schemaRepo, workspaceRepo } from '@/db/repositories';
-import { getBuiltInSchema } from '@/schemas';
+import { getBuiltInSchema, listBuiltInSchemas } from '@/schemas';
 import { migrateFlatToRecursive } from '@/schemas/migrate';
 import { SchemaManager } from '@/features/schema/schema-manager';
 
 export const dynamic = 'force-dynamic';
 
-export default function SchemaPage({ params }: { params: { id: string } }) {
+export default async function SchemaPage(props: { params: Promise<{ id: string }> }) {
+  const params = await props.params;
+  await requirePageUser();
   ensureDatabaseReady();
   const ws = workspaceRepo.getWorkspace(params.id);
   if (!ws) notFound();
 
-  const summaries = schemaRepo.listSchemas();
-  const isCustom = summaries.some((s) => s.id === ws.schemaId);
-  const definition = isCustom
-    ? schemaRepo.getDefinition(ws.schemaId)
-    : (() => {
-        const builtIn = getBuiltInSchema(ws.schemaId);
-        return builtIn ? migrateFlatToRecursive(builtIn) : null;
-      })();
-  const version = isCustom ? schemaRepo.getActiveVersion(ws.schemaId) : undefined;
   // Built-in ontologies are immutable; show them as published/read-only.
-  const status = isCustom
-    ? version?.status === 'PUBLISHED'
-      ? 'PUBLISHED'
-      : definition
-        ? 'DRAFT'
-        : null
-    : 'PUBLISHED';
+  const builtIn = getBuiltInSchema(ws.schemaId);
+  const version = builtIn ? undefined : schemaRepo.getEditableVersion(ws.schemaId);
+  const definition = builtIn
+    ? migrateFlatToRecursive(builtIn)
+    : version
+      ? schemaRepo.getDefinitionByVersion(version.id)
+      : null;
+  const status = builtIn
+    ? 'PUBLISHED'
+    : ((version?.status ?? null) as 'DRAFT' | 'PUBLISHED' | null);
 
   return (
     <SchemaManager
       workspaceId={ws.id}
       workspaceName={ws.name}
-      schemas={summaries}
-      initialSchemaId={ws.schemaId}
+      schemas={schemaRepo.listSchemas()}
+      builtIns={listBuiltInSchemas().map((s) => ({ id: s.id, name: s.name }))}
+      workspaceSchemaId={ws.schemaId}
       initialDefinition={definition}
       initialVersionId={version?.id ?? null}
       initialStatus={status}
