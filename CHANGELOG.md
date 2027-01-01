@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Objects: choosing a label and then its tool no longer switches the tool off.
 - Changing a component's visibility also applies to the boxes already drawn for
   it, so parts marked not visible stay out of the export.
 - Objects drawn at the same moment in two windows no longer share an id, which

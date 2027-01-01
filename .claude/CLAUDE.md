@@ -62,17 +62,16 @@ Directory map (`src/`):
 | --- | --- |
 | `app/` | Next.js App Router routes, layouts, server actions, route handlers |
 | `components/` | Reusable UI (incl. `components/ui` shadcn primitives) |
-| `features/` | Screen-level feature modules: workspace, dataset, annotation, dashboard, export, settings |
+| `features/` | Screen-level feature modules: welcome, dashboard, annotation, schema, analytics, settings, auth |
 | `core/scanner/` | Recursive scan, checksum, Sharp original-image metadata, classification |
 | `core/filesystem/` | Path validation, filename sanitization, output tree |
 | `core/annotation/` | Schema-driven engine, color palette, bbox math, validation |
 | `core/recovery/` | Draft detection + resume |
 | `core/exporter/` | Pascal VOC XML, filename generation, submission transaction |
-| `core/validation/` | Shared validators |
 | `db/schema/` | Drizzle tables | `db/repositories/` | data access | `db/migrations/` | generated SQL |
 | `schemas/` | AnnotationSchema types, zod validation, built-in Rickshaw schema |
 | `stores/` | Zustand client stores (annotation working state, autosave status) |
-| `hooks/`, `lib/`, `types/`, `utils/` | Cross-cutting helpers |
+| `lib/`, `types/` | Cross-cutting helpers |
 
 **Runtime model:** Next.js runs with a Node runtime so Drizzle + `better-sqlite3`
 + `sharp` work server-side. Tauri hosts the webview and provides native folder

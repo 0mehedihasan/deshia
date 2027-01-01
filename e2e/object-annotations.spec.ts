@@ -49,6 +49,8 @@ test.describe('DeshiA object annotations', () => {
       .getByRole('button', { name: /Rickshaw Body/ })
       .first()
       .click();
+    // Picking a label already arms the rectangle; picking the tool too must keep it armed.
+    await page.getByRole('button', { name: 'Rectangle', exact: true }).click();
 
     const canvasArea = page.locator('section canvas').first();
     await expect(canvasArea).toBeVisible();

@@ -684,7 +684,7 @@ export function AnnotationWorkbench({
 
   const chooseTool = (next: ObjectTool) => {
     if (!toolAllowed(next)) return;
-    setObjectTool((current) => (current === next ? 'select' : next));
+    setObjectTool(next);
     setFinishToken(0);
     store.selectObject(null);
   };
