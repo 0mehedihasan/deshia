@@ -12,6 +12,7 @@ import {
 } from './import-annotations';
 import { createObject, serializeObjects } from '@/core/annotation/objects';
 import { generateCvatXmlForObjects } from '@/core/exporter/object-formats';
+import { generateVocXml } from '@/core/exporter/voc';
 import { cuboidFromBox } from '@/core/geometry/extended-shapes';
 import { GEOMETRY_KINDS, type Geometry } from '@/core/geometry/types';
 import { createEmptyRecursiveSchema, createLabel } from '@/schemas/nodes';
@@ -47,7 +48,7 @@ describe('annotation importers', () => {
   });
 
   it('imports Pascal VOC XML with occlusion', () => {
-    const xml = `<annotation><object><name>car</name><occluded>1</occluded><bndbox><xmin>100</xmin><ymin>50</ymin><xmax>300</xmax><ymax>250</ymax></bndbox></object></annotation>`;
+    const xml = `<annotation><object><name>car</name><occluded>1</occluded><bndbox><xmin>101</xmin><ymin>51</ymin><xmax>300</xmax><ymax>250</ymax></bndbox></object></annotation>`;
     const items = importVoc(xml, size);
     expect(items).toHaveLength(1);
     expect(items[0]?.occluded).toBe(true);
@@ -55,6 +56,23 @@ describe('annotation importers', () => {
       kind: 'box',
       box: { xMin: 0.1, yMin: 0.1, xMax: 0.3, yMax: 0.5 },
     });
+  });
+
+  it('round-trips our own Pascal VOC boxes, down to one pixel', () => {
+    const boxes = [
+      { xMin: 0, yMin: 0, xMax: 1, yMax: 1 },
+      { xMin: 0.1, yMin: 0.2, xMax: 0.101, yMax: 0.202 },
+    ];
+    const xml = generateVocXml({
+      folder: '',
+      filename: '',
+      path: '',
+      size,
+      objects: boxes.map((b) => ({ name: 'car', box: b })),
+    });
+    expect(importVoc(xml, size).map((o) => o.geometry)).toEqual(
+      boxes.map((b) => ({ kind: 'box', box: b })),
+    );
   });
 
   it('round-trips every geometry kind through CVAT 1.1 XML', () => {

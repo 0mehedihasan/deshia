@@ -135,7 +135,10 @@ export function importVoc(xml: string, size: ImageSize): ImportedObject[] {
     if (!labelRef || !bbox) continue;
     const values = ['xmin', 'ymin', 'xmax', 'ymax'].map((tag) => Number(firstTag(bbox, tag)));
     if (!values.every(Number.isFinite)) continue;
-    const [xMin, yMin, xMax, yMax] = values as [number, number, number, number];
+    const [left, top, xMax, yMax] = values as [number, number, number, number];
+    // VOC counts pixels from 1 and includes the last one, as our exporter writes it.
+    const xMin = Math.max(0, left - 1);
+    const yMin = Math.max(0, top - 1);
     if (xMax <= xMin || yMax <= yMin) continue;
     out.push({
       labelRef,

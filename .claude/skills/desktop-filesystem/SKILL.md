@@ -30,4 +30,4 @@ packaging. See `docs/architecture.md` for dev vs. packaged runtime.
 
 ## Validate imported schemas
 User-supplied schema JSON is untrusted: validate with zod
-(`src/schemas/validate.ts`) before use; reject unknown/oversized structures.
+(`src/schemas/nodes-validate.ts`) before use; reject unknown/oversized structures.

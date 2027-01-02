@@ -1,6 +1,5 @@
 'use server';
 
-import path from 'node:path';
 import { revalidatePath } from 'next/cache';
 import { ensureDatabaseReady } from '@/db/bootstrap';
 import {
@@ -13,7 +12,7 @@ import {
 } from '@/db/repositories';
 import { exportImage } from '@/core/exporter/submit';
 import { exportVideo } from '@/core/exporter/video';
-import { annotatedRoot, isDirectory } from '@/core/filesystem/paths';
+import { isDirectory } from '@/core/filesystem/paths';
 import { sha256OfFile } from '@/core/scanner/checksum';
 import { computeOrphanPaths, removeOrphanOutputs } from '@/core/exporter/cleanup';
 import { nextImageToPresent } from '@/core/recovery/detect';
@@ -183,11 +182,12 @@ async function exportAndComplete(input: {
     });
     return { ok: false, errors: result.errors };
   }
-  const outputs = 'relativePaths' in result ? result.relativePaths : result.outputs.relativePaths;
+  const outputs = result.relativePaths;
 
   // 7–8. Only now — files verified on disk — commit the ANNOTATED status.
+  let finished: boolean;
   try {
-    annotationRepo.completeSubmission(image.id, job.id, outputs);
+    finished = annotationRepo.completeSubmission(image.id, state.saveRevision, job.id, outputs);
   } catch (err) {
     exportJobRepo.markExportFailed(job.id, (err as Error).message);
     return {
@@ -210,6 +210,14 @@ async function exportAndComplete(input: {
     workspaceRepo.touchWorkspace(ws.id);
   } catch {
     // Best effort.
+  }
+  if (!finished) {
+    return {
+      ok: false,
+      errors: [
+        'This image was saved in another window while its files were being written. Submit it again.',
+      ],
+    };
   }
   return { ok: true, outputs };
 }
@@ -243,11 +251,7 @@ export async function reexportImageAction(
     if (image.status !== 'ANNOTATED') {
       return { ok: false, errors: ['This image has unfinished edits. Submit it instead.'] };
     }
-    const objectsDir = path.join(annotatedRoot(''), 'objects', path.sep);
-    const previous = exportJobRepo.latestSucceededExportForImage(imageId)?.outputs ?? [];
-    const mode = previous.some((p) => path.normalize(p).startsWith(objectsDir))
-      ? 'objects'
-      : 'components';
+    const mode = exportJobRepo.exportedAsObjects(imageId) ? 'objects' : 'components';
     const result = await exportAndComplete({ ws, image, state, ...schemasFor(ws), mode });
     return { ok: result.ok, errors: result.ok ? [] : result.errors };
   } catch (err) {

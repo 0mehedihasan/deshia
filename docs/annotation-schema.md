@@ -60,7 +60,7 @@ schema explicitly configures them.
 ## Custom schemas
 
 Schemas can be authored as JSON and validated with zod
-(`src/schemas/validate.ts`) before use. Imported schemas are untrusted input:
+(`src/schemas/nodes-validate.ts`) before use. Imported schemas are untrusted input:
 they are validated (shape, key uniqueness, size) and rejected if malformed. A
 schema carries `id` + `version`; every annotation stores the `schemaId` and
 `schemaVersion` it was made against, so exports remain reproducible even as the

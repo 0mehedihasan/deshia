@@ -1,6 +1,7 @@
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import sharp from 'sharp';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AnnotationSchema } from '@/schemas/types';
 import { exportTargetDirs } from '@/core/filesystem/paths';
@@ -83,7 +84,9 @@ describe('validateExportFormats', () => {
       mkdir(path.join(tempRoot, 'DeshiA_Output', 'ANNOTATED'), { recursive: true }),
     ]);
     const stemImage = annotatedImageName('kind', 'front', 4, 'png');
-    await writeFile(path.join(dirs.annotatedImages, stemImage), 'image');
+    await sharp({ create: { width: 100, height: 80, channels: 3, background: '#808080' } })
+      .png()
+      .toFile(path.join(dirs.annotatedImages, stemImage));
     await writeFile(
       path.join(dirs.annotatedAnnotations, annotationXmlName('kind', 'front', 4)),
       generateVocXml({
@@ -213,7 +216,9 @@ describe('validateExportFormats', () => {
       box: { xMin: entry.xMin, yMin: entry.yMin, xMax: entry.xMax, yMax: entry.yMax },
     }));
     const stemImage = annotatedImageName('kind', 'front', 4, 'png');
-    await writeFile(path.join(dirs.annotatedImages, stemImage), 'image');
+    await sharp({ create: { width: 100, height: 80, channels: 3, background: '#808080' } })
+      .png()
+      .toFile(path.join(dirs.annotatedImages, stemImage));
     await writeFile(
       path.join(dirs.annotatedAnnotations, annotationXmlName('kind', 'front', 4)),
       generateVocXml({ folder: 'images', filename: stemImage, path: stemImage, size: { width: 100, height: 80 }, objects }),

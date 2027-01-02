@@ -582,7 +582,8 @@ export function StatisticsDashboard({
             <PanelHeader>
               <PanelTitle>Exported files</PanelTitle>
               <span className="text-meta text-muted">
-                Compared with the files in your output folder
+                Compares Components exports with your output folder. Objects exports are not
+                checked.
               </span>
             </PanelHeader>
             <PanelBody className="overflow-auto p-0">

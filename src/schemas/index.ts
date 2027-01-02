@@ -2,7 +2,6 @@ import { RICKSHAW_SCHEMA } from './rickshaw';
 import type { AnnotationSchema } from './types';
 
 export * from './types';
-export * from './validate';
 export { RICKSHAW_SCHEMA };
 
 /** Schemas bundled with DeshiA, keyed by schema id. */

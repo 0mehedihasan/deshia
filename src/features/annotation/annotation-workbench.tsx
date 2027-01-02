@@ -585,6 +585,11 @@ export function AnnotationWorkbench({
     savedAt: number;
   } | null>(null);
 
+  const restoreRecovery = () => {
+    if (recovery) store.replaceDraft(recovery.draft);
+    setRecovery(null);
+  };
+
   const importFile = async (file: File) => {
     setImportError(null);
     try {
@@ -901,14 +906,16 @@ export function AnnotationWorkbench({
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-bg">
-      <Dialog open={!!recovery} onOpenChange={(open) => !open && setRecovery(null)}>
+      {/* Closing without a choice restores: the next edit would replace the local copy. */}
+      <Dialog open={!!recovery} onOpenChange={(open) => !open && restoreRecovery()}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Recover unsaved work?</DialogTitle>
             <DialogDescription>
               A local draft from {recovery ? new Date(recovery.savedAt).toLocaleString() : ''}{' '}
               differs from the saved annotation. Restoring replaces the current working copy;
-              discarding deletes the local copy. You can undo a restore.
+              discarding deletes the local copy. Closing this window also restores. You can undo a
+              restore.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -921,13 +928,7 @@ export function AnnotationWorkbench({
             >
               Discard local copy
             </Button>
-            <Button
-              variant="primary"
-              onClick={() => {
-                if (recovery) store.replaceDraft(recovery.draft);
-                setRecovery(null);
-              }}
-            >
+            <Button variant="primary" onClick={restoreRecovery}>
               Restore draft
             </Button>
           </DialogFooter>

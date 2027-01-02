@@ -268,15 +268,24 @@ export function saveDraft(input: DraftInput): AnnotationState {
 /**
  * Record a finished submission in one transaction: annotation SUBMITTED with a
  * bumped version, audit event, image ANNOTATED, export job SUCCEEDED. Call it
- * only after the exported files are verified on disk.
+ * only after the exported files are verified on disk. Returns false, leaving the
+ * image unfinished, when a newer draft than the exported `saveRevision` was stored.
  */
-export function completeSubmission(imageId: string, exportJobId: string, outputs: string[]): void {
-  db.transaction((tx) => {
+export function completeSubmission(
+  imageId: string,
+  saveRevision: number,
+  exportJobId: string,
+  outputs: string[],
+): boolean {
+  return db.transaction((tx) => {
     const ts = Date.now();
     const annotation = tx.select().from(annotations).where(eq(annotations.imageId, imageId)).get();
     if (!annotation) {
       throw new Error(`No annotation to submit for image ${imageId}`);
     }
+    // Same connection, so this and setImageStatus join this transaction.
+    markExportSucceeded(exportJobId, outputs);
+    if (annotation.saveRevision !== saveRevision) return false;
     tx.update(annotations)
       .set({
         status: 'SUBMITTED',
@@ -295,8 +304,7 @@ export function completeSubmission(imageId: string, exportJobId: string, outputs
         createdAt: ts,
       })
       .run();
-    // Same connection, so these join this transaction.
     setImageStatus(imageId, 'ANNOTATED');
-    markExportSucceeded(exportJobId, outputs);
+    return true;
   });
 }

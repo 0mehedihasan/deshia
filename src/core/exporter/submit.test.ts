@@ -69,13 +69,19 @@ async function submit(orientation: number) {
   return result;
 }
 
+/** The one written file whose path ends with `suffix`. */
+const written = (paths: string[], suffix: string) =>
+  path.join(dir, paths.find((p) => p.endsWith(suffix))!);
+
 describe('exportImage in Objects mode', () => {
   it('writes upright images and coordinates for a rotated photo', async () => {
     const res = await submit(6);
     if (!res.ok) throw new Error(res.errors.join());
-    const image = await sharp(res.outputs.annotatedImagePath).metadata();
+    const image = await sharp(
+      written(res.relativePaths, path.join('images', 'annotated_objects_all_001.jpg')),
+    ).metadata();
     expect([image.width, image.height]).toEqual([40, 60]);
-    const voc = await readFile(res.outputs.annotationXmlPath, 'utf8');
+    const voc = await readFile(written(res.relativePaths, 'annotated_objects_all_001.xml'), 'utf8');
     expect(voc).toContain('<xmax>20</xmax>');
     expect(voc).toContain('<ymax>30</ymax>');
   });
@@ -83,8 +89,14 @@ describe('exportImage in Objects mode', () => {
   it('puts the redacted copy in the archive, never the original', async () => {
     const res = await submit(1);
     if (!res.ok) throw new Error(res.errors.join());
-    const archive = await readFile(res.outputs.cvatZipPath!);
-    expect(archive.includes(await readFile(res.outputs.annotatedImagePath))).toBe(true);
+    const archive = await readFile(written(res.relativePaths, '_cvat.zip'));
+    expect(
+      archive.includes(
+        await readFile(
+          written(res.relativePaths, path.join('images', 'annotated_objects_all_001.jpg')),
+        ),
+      ),
+    ).toBe(true);
     expect(archive.includes(await readFile(path.join(dir, 'photo.jpg')))).toBe(false);
   });
 });
