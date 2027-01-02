@@ -107,3 +107,40 @@ test('annotate with the keyboard on a zoomed and panned photo', async ({ page })
     expect(Math.abs(edge(tag) - expected), tag).toBeLessThanOrEqual(3);
   }
 });
+
+test('closing the recovery window restores the unsaved work', async ({ page }) => {
+  const root = mkdtempSync(join(tmpdir(), 'deshia-recovery-e2e-'));
+  const sourceDir = join(root, 'source');
+  const outputDir = join(root, 'out');
+  mkdirSync(sourceDir);
+  mkdirSync(outputDir);
+  await sharp({ create: { width: 400, height: 400, channels: 3, background: '#446688' } })
+    .png()
+    .toFile(join(sourceDir, 'a.png'));
+
+  await page.goto('/');
+  await page.getByPlaceholder('Rickshaw dataset').fill('E2E Recovery');
+  await page.getByPlaceholder('/path/to/source/images').fill(sourceDir);
+  await page.getByPlaceholder('/path/to/output').fill(outputDir);
+  await page.getByRole('button', { name: 'Create workspace' }).click();
+  await page.waitForURL(/\/workspace\/[^/]+$/);
+  await page.getByRole('button', { name: /Scan source/ }).click();
+  await expect(page.getByText(/1 imported/)).toBeVisible({ timeout: 30_000 });
+  await page.getByRole('row', { name: /a\.png/ }).click();
+  await page.waitForURL(/\/annotate/);
+
+  // No save reaches the server, so the edit exists only in this browser.
+  await page.route('**/*', (route) =>
+    route.request().method() === 'POST' ? route.abort() : route.continue(),
+  );
+  const classSelect = page.getByLabel('Class', { exact: true });
+  await classSelect.selectOption({ label: 'Rickshaw' });
+  await expect(page.getByText(/Lost connection/).first()).toBeVisible();
+  await page.unrouteAll();
+  await page.reload();
+
+  await expect(page.getByText('Recover unsaved work?')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByText('Recover unsaved work?')).toBeHidden();
+  await expect(classSelect).toHaveValue('rickshaw');
+});

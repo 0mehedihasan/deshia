@@ -71,6 +71,8 @@ ${s.views.length ? s.views.map((v) => `| ${v.label} | ${v.images} | ${number(v.p
 
 ## Export Validation
 
+Only Components exports are checked; images submitted in Objects mode are not.
+
 | Format | Status | Files expected | Found | Valid | Invalid | Missing files | Images | Objects parsed | Missing objects | Extra objects | Exportable / internal objects | Excluded | Class and box consistency |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
 ${validation.map((v) => `| ${v.format} | ${v.status} | ${v.expected} | ${v.found} | ${v.valid} | ${v.invalid} | ${v.missing} | ${v.imagesRepresented} | ${v.objectsParsed} | ${v.objectsMissing} | ${v.objectsExtra} | ${v.annotationsExportable} / ${v.annotationsTotal} | ${v.annotationsExcluded}${Object.keys(v.excludedByReason).length ? ` (${Object.entries(v.excludedByReason).map(([reason, count]) => `${reason}: ${count}`).join('; ')})` : ''} | ${v.classConsistent ? 'Yes' : 'No'} |`).join('\n')}

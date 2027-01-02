@@ -28,21 +28,21 @@ export function appendEvent(input: {
     .get();
 }
 
-export function listEventsForImage(imageId: string): AnnotationEventRow[] {
-  return db
-    .select()
-    .from(annotationEvents)
-    .where(eq(annotationEvents.imageId, imageId))
-    .orderBy(desc(sql`rowid`))
-    .all();
-}
-
-export function latestEventOfKind(imageId: string, kind: string): AnnotationEventRow | undefined {
+/** The newest events of one kind, newest first. */
+export function listEventsOfKind(
+  imageId: string,
+  kind: string,
+  limit: number,
+): AnnotationEventRow[] {
   return db
     .select()
     .from(annotationEvents)
     .where(and(eq(annotationEvents.imageId, imageId), eq(annotationEvents.kind, kind)))
     .orderBy(desc(sql`rowid`))
-    .limit(1)
-    .get();
+    .limit(limit)
+    .all();
+}
+
+export function getEvent(id: string): AnnotationEventRow | undefined {
+  return db.select().from(annotationEvents).where(eq(annotationEvents.id, id)).get();
 }

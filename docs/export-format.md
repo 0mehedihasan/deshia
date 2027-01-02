@@ -26,7 +26,8 @@ class and geometry. It also checks image dimensions/references, valid class
 IDs, coordinate bounds, expected/missing files, and orphan files. `PASS` means
 the emitted files match the exportable annotation set; it does not assert
 annotation accuracy. Validation reports missing and extra/duplicate object
-counts as well as file-level issues.
+counts as well as file-level issues. Only Components exports are checked; images
+submitted in Objects mode are not.
 
 ## Output tree
 

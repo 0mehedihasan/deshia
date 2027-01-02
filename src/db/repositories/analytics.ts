@@ -1,6 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { annotations, boundingBoxes, images, sourceImageDuplicates } from '@/db/schema';
+import { exportedAsObjects } from './export-jobs';
 
 /** Narrow analytics projection; avoids hydrating annotation history or UI state. */
 export function getWorkspaceAnalyticsRows(workspaceId: string) {
@@ -28,7 +29,8 @@ export function getWorkspaceAnalyticsRows(workspaceId: string) {
     .from(images)
     .leftJoin(annotations, eq(images.id, annotations.imageId))
     .where(eq(images.workspaceId, workspaceId))
-    .all();
+    .all()
+    .map((row) => ({ ...row, exportedAsObjects: exportedAsObjects(row.id) }));
   const boxRows = db
     .select({
       imageId: annotations.imageId,

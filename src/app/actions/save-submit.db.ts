@@ -41,9 +41,10 @@ let workspaceId: string;
 
 const box = { xMin: 0.1, yMin: 0.1, xMax: 0.5, yMax: 0.5 };
 const image = (index: number) => repos.imageRepo.listImages(workspaceId)[index]!;
-const writePhoto = (file: string, background: string, width = 200) =>
+const writePhoto = (file: string, background: string, width = 200, orientation = 1) =>
   sharp({ create: { width, height: 100, channels: 3, background } })
     .jpeg()
+    .withMetadata({ orientation })
     .toFile(file);
 
 function payload(index: number, change: Partial<DraftPayload> = {}): DraftPayload {
@@ -70,7 +71,7 @@ before(async () => {
   mkdirSync(sourceDir);
   mkdirSync(outputDir);
   await writePhoto(path.join(sourceDir, 'a.jpg'), '#336699');
-  await writePhoto(path.join(sourceDir, 'b.jpg'), '#996633');
+  await writePhoto(path.join(sourceDir, 'b.jpg'), '#996633', 200, 6); // Rotated when shown.
   const { ensureDatabaseReady } = await import('@/db/bootstrap');
   ensureDatabaseReady();
   repos = await import('@/db/repositories');
@@ -121,6 +122,25 @@ test('saving without a change keeps an image annotated; an edit reopens it', asy
   assert.equal(skipped.ok, false, 'exported images cannot be skipped');
 });
 
+test('a save during an export leaves the image unfinished', async () => {
+  const stored = () => repos.annotationRepo.getAnnotationByImage(image(1).id)!;
+  const blur = (r: number) => ({ redactions: [{ id: 'r', cx: 0.5, cy: 0.5, r }] });
+  const before = stored().saveRevision;
+  const submitted = actions.submitImageAction(payload(1, blur(0.1)), 'components');
+  // Once the submit has stored its draft, it is writing files.
+  while (stored().saveRevision === before) await new Promise(setImmediate);
+  assert.equal((await actions.saveDraftAction(payload(1, blur(0.2)))).ok, true);
+
+  const result = await submitted;
+  assert.match(result.ok ? '' : result.errors.join(), /another window/);
+  assert.equal(image(1).status, 'IN_PROGRESS');
+  assert.equal(stored().redactions[0]!.r, 0.2);
+
+  const again = await actions.submitImageAction(payload(1), 'components');
+  assert.deepEqual(again.ok ? [] : again.errors, []);
+  assert.equal(image(1).status, 'ANNOTATED');
+});
+
 test('switching one image to Objects keeps the class list the others need', async () => {
   const { allLabels } = await import('@/schemas/traverse');
   const { migrateFlatToRecursive } = await import('@/schemas/migrate');
@@ -152,6 +172,23 @@ test('switching one image to Objects keeps the class list the others need', asyn
   assert.ok(existsSync(output('ANNOTATED', 'classes.txt')));
   assert.ok(existsSync(output('ANNOTATED', 'objects', 'classes.txt')));
   assert.ok(!existsSync(firstRaw()));
+});
+
+test('the export check accepts a rotated photo and leaves out Objects exports', async () => {
+  const { validateExportFormats } = await import('@/core/analytics/export-validation');
+  const { RICKSHAW_SCHEMA } = await import('@/schemas');
+  const check = async () => {
+    const rows = repos.analyticsRepo.getWorkspaceAnalyticsRows(workspaceId);
+    const results = await validateExportFormats(
+      outputDir,
+      rows.images as Parameters<typeof validateExportFormats>[1],
+      rows.boxes as Parameters<typeof validateExportFormats>[2],
+      RICKSHAW_SCHEMA,
+    );
+    return results.map((r) => `${r.expected} ${r.status}`);
+  };
+  // Image 0 was switched to Objects above, so only the rotated image 1 is checked.
+  assert.deepEqual(await check(), ['1 PASS', '1 PASS', '1 PASS']);
 });
 
 test('folders that moved are followed, and a lost export is written again', async () => {

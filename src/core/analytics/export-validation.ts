@@ -1,5 +1,6 @@
 import { access, readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
+import sharp from 'sharp';
 import type { AnnotationSchema } from '@/schemas/types';
 import {
   annotatedImageName,
@@ -37,7 +38,13 @@ export interface FormatValidation {
 type ExportImage = Pick<
   StatisticsImage,
   'id' | 'filename' | 'width' | 'height' | 'classKey' | 'viewKey'
-> & { status: string; datasetIndex: number; extension: string };
+> & {
+  status: string;
+  datasetIndex: number;
+  extension: string;
+  /** Objects exports live in their own folder and are not checked here. */
+  exportedAsObjects?: boolean;
+};
 const exists = async (file: string) =>
   access(file).then(
     () => true,
@@ -71,7 +78,7 @@ function finish(result: FormatValidation, generated: boolean): FormatValidation 
   return result;
 }
 
-/** Validate each emitted per-image format against its corresponding DB boxes. */
+/** Validate each per-image Components file against its corresponding DB boxes. */
 export async function validateExportFormats(
   outputDir: string,
   images: ExportImage[],
@@ -79,8 +86,25 @@ export async function validateExportFormats(
   schema: AnnotationSchema,
 ): Promise<FormatValidation[]> {
   const expected = images.filter(
-    (image) => image.status === 'ANNOTATED' && image.classKey && image.viewKey,
+    (image) =>
+      image.status === 'ANNOTATED' && image.classKey && image.viewKey && !image.exportedAsObjects,
   );
+  // Exported copies are upright, while the database holds the size as stored in the
+  // source file, so a rotated photo has its sides swapped.
+  const exportedSizes = new Map<string, { width: number; height: number }>();
+  for (const image of expected) {
+    const meta = await sharp(
+      path.join(
+        exportTargetDirs(outputDir, image.classKey!, image.viewKey!).annotatedImages,
+        annotatedImageName(image.classKey!, image.viewKey!, image.datasetIndex, image.extension),
+      ),
+    )
+      .metadata()
+      .catch(() => null);
+    if (meta?.width && meta.height) {
+      exportedSizes.set(image.id, { width: meta.width, height: meta.height });
+    }
+  }
   const boxesByImage = new Map<string, StatisticsBox[]>();
   let annotationsTotal = 0;
   let annotationsExportable = 0;
@@ -152,6 +176,13 @@ export async function validateExportFormats(
         const expectedBoxes = selection.exportable;
         if (image.width <= 0 || image.height <= 0)
           throw new Error('Database image dimensions are invalid');
+        const size = exportedSizes.get(image.id);
+        if (!size) throw new Error('Referenced exported image is missing or unreadable');
+        if (
+          Math.min(size.width, size.height) !== Math.min(image.width, image.height) ||
+          Math.max(size.width, size.height) !== Math.max(image.width, image.height)
+        )
+          throw new Error('Exported image size does not match the database');
         if (expectedBoxes.some((box) =>
           !isValidNormalizedBox({ xMin: box.xMin, yMin: box.yMin, xMax: box.xMax, yMax: box.yMax }) ||
           !map.index.has(box.componentKey),
@@ -166,8 +197,8 @@ export async function validateExportFormats(
             throw new Error('Malformed XML or filename mismatch');
           const objectNodes = [...content.matchAll(/<object>([\s\S]*?)<\/object>/g)];
           if (
-            tagValues(content, 'width')[0] !== String(image.width) ||
-            tagValues(content, 'height')[0] !== String(image.height) ||
+            tagValues(content, 'width')[0] !== String(size.width) ||
+            tagValues(content, 'height')[0] !== String(size.height) ||
             objectNodes.length !== expectedBoxes.length
           )
             throw new Error('VOC image dimensions or object structure are invalid');
@@ -183,8 +214,8 @@ export async function validateExportFormats(
               coordinates.some((value) => !Number.isFinite(value)) ||
               coordinates[0]! < 1 ||
               coordinates[1]! < 1 ||
-              coordinates[2]! > image.width ||
-              coordinates[3]! > image.height ||
+              coordinates[2]! > size.width ||
+              coordinates[3]! > size.height ||
               coordinates[2]! <= coordinates[0]! ||
               coordinates[3]! <= coordinates[1]!
             )
@@ -193,7 +224,7 @@ export async function validateExportFormats(
               if (box.componentKey !== name || objectAlreadyMatched.has(index)) return false;
               const wanted = normalizedToVocPixels(
                 { xMin: box.xMin, yMin: box.yMin, xMax: box.xMax, yMax: box.yMax },
-                { width: image.width, height: image.height },
+                size,
               );
               return [wanted.xmin, wanted.ymin, wanted.xmax, wanted.ymax].join(',') === coordinates.join(',');
             });
@@ -230,8 +261,8 @@ export async function validateExportFormats(
           )
             throw new Error('COCO image reference mismatch');
           if (
-            document.images[0]?.width !== image.width ||
-            document.images[0]?.height !== image.height
+            document.images[0]?.width !== size.width ||
+            document.images[0]?.height !== size.height
           )
             throw new Error('COCO image dimensions mismatch');
           const categoryNames = new Map(
@@ -260,14 +291,14 @@ export async function validateExportFormats(
               coords[3]! <= 0 ||
               coords[0]! < 0 ||
               coords[1]! < 0 ||
-              coords[0]! + coords[2]! > image.width + 0.01 ||
-              coords[1]! + coords[3]! > image.height + 0.01
+              coords[0]! + coords[2]! > size.width + 0.01 ||
+              coords[1]! + coords[3]! > size.height + 0.01
             )
               throw new Error('Invalid COCO bounding-box coordinates');
             const className = categoryNames.get(annotation.category_id) ?? '';
             const matchIndex = expectedBoxes.findIndex((box, index) => {
               if (box.componentKey !== className || matchedCoco.has(index)) return false;
-              const px = normalizedToPixel({ xMin: box.xMin, yMin: box.yMin, xMax: box.xMax, yMax: box.yMax }, { width: image.width, height: image.height });
+              const px = normalizedToPixel({ xMin: box.xMin, yMin: box.yMin, xMax: box.xMax, yMax: box.yMax }, size);
               const wanted = [px.xMin, px.yMin, px.xMax - px.xMin, px.yMax - px.yMin].map((value) => Math.round(value * 100) / 100);
               return wanted.every((value, index) => Math.abs(value - (coords[index] as number)) <= 0.011);
             });
@@ -322,11 +353,6 @@ export async function validateExportFormats(
           )
             result.classConsistent = false;
         }
-        const imageFile = path.join(
-          dirs.annotatedImages,
-          annotatedImageName(cls, view, image.datasetIndex, image.extension),
-        );
-        if (!(await exists(imageFile))) throw new Error('Referenced exported image is missing');
         result.valid++;
         result.imagesRepresented++;
       } catch (error) {

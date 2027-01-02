@@ -7,7 +7,7 @@ import { validateAnnotation } from '@/core/annotation/validate';
 import { annotatedRoot, assertInside, outputRoot } from '@/core/filesystem/paths';
 import { readOrientation, uprightSize } from '@/core/scanner/metadata';
 import type { AnnotationSchema } from '@/schemas/types';
-import type { AnnotationState, ImageStatus, RedactionCircle } from '@/types/domain';
+import type { AnnotationState, RedactionCircle } from '@/types/domain';
 import {
   annotatedImageName,
   annotationCocoName,
@@ -58,8 +58,8 @@ import type { RecursiveSchema } from '@/schemas/nodes';
  *        this function returns ok, so DB mutation stays in the repository layer.
  *
  * This module performs steps 1 and 3–6 (pure filesystem/export work) and never
- * mutates the DB itself. It returns the outputs to persist and the ANNOTATED
- * status the caller should set only when `ok` is true.
+ * mutates the DB itself. The caller marks the image ANNOTATED only when `ok` is
+ * true.
  */
 
 export interface ImageFileInfo {
@@ -71,29 +71,8 @@ export interface ImageFileInfo {
   height: number;
 }
 
-export interface ExportOutputs {
-  rawImagePath: string;
-  annotatedImagePath: string;
-  annotationXmlPath: string;
-  annotationCocoPath: string;
-  annotationYoloPath: string;
-  yoloClassesPath: string;
-  /** Dataset-level merged COCO document. */
-  aggregateCocoPath: string;
-  /** CVAT XML for generalized objects (only present in Objects mode). */
-  cvatXmlPath?: string;
-  /** Native lossless project entry (only present in Objects mode). */
-  nativeProjectPath?: string;
-  /** CVAT 1.1 ZIP archive (only present in Objects mode). */
-  cvatZipPath?: string;
-  /** Box-rendered preview under VISUALIZATIONS/ (the only image with boxes). */
-  visualizationImagePath: string;
-  relativePaths: string[];
-}
-
-export type ExportResult =
-  | { ok: true; outputs: ExportOutputs; nextStatus: ImageStatus }
-  | { ok: false; errors: string[] };
+/** `relativePaths` lists every written file, relative to the output folder. */
+export type ExportResult = { ok: true; relativePaths: string[] } | { ok: false; errors: string[] };
 
 /**
  * Verify a written output exists as a file. `allowEmpty` permits a 0-byte file
@@ -422,24 +401,7 @@ export async function exportImage(params: {
     // Only advertise the preview if it actually rendered + verified above.
     if (visualizationRendered) relativePaths.push(rel(visualizationImagePath));
 
-    return {
-      ok: true,
-      nextStatus: 'ANNOTATED',
-      outputs: {
-        rawImagePath,
-        annotatedImagePath,
-        annotationXmlPath,
-        annotationCocoPath,
-        annotationYoloPath,
-        yoloClassesPath,
-        aggregateCocoPath,
-        cvatXmlPath: cvatXml !== null ? cvatXmlPath : undefined,
-        nativeProjectPath: nativeProject !== null ? nativeProjectPath : undefined,
-        cvatZipPath: cvatXml !== null ? cvatZipPath : undefined,
-        visualizationImagePath,
-        relativePaths,
-      },
-    };
+    return { ok: true, relativePaths };
   } catch (err) {
     return { ok: false, errors: [(err as Error).message] };
   }

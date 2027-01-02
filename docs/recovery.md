@@ -27,7 +27,8 @@ Every edit is **debounced** (0.8 s) and copied to the browser's IndexedDB until
 the server has it. Saves run one after another, and leaving the image flushes
 pending edits at once. The UI shows a subtle status — `Saved`, `Saving…`,
 `Unsaved changes`, or `Save failed` with the reason. A dialog appears only when
-another window saved the same image first, or when a lost edit can be restored.
+another window saved the same image first, or when a lost edit can be restored;
+closing the restore dialog without a choice restores, and that can be undone.
 
 ## Crash recovery on reopen
 

@@ -26,7 +26,7 @@ export function findRecoverable(workspaceId: string): RecoverableImage[] {
     if (image.status !== 'IN_PROGRESS') continue;
     const draft = annotationRepo.getAnnotationByImage(image.id);
     if (!draft || draft.status !== 'DRAFT') continue;
-    const lastEvent = eventRepo.latestEventOfKind(image.id, 'DRAFT_SAVED');
+    const lastEvent = eventRepo.listEventsOfKind(image.id, 'DRAFT_SAVED', 1)[0];
     out.push({ image, draft, lastSavedAt: lastEvent?.createdAt ?? draft.updatedAt });
   }
   return out.sort((a, b) => b.lastSavedAt - a.lastSavedAt);

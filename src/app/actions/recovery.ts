@@ -25,25 +25,21 @@ export async function listRevisionsAction(
   try {
     await requireUser();
     ensureDatabaseReady();
-    const entries = eventRepo
-      .listEventsForImage(imageId)
-      .filter((e) => e.kind === 'OBJECTS_SAVED')
-      .slice(0, 20)
-      .flatMap((e) => {
-        try {
-          const payload = JSON.parse(e.payload) as { count?: number };
-          return [
-            {
-              id: e.id,
-              kind: e.kind,
-              createdAt: e.createdAt,
-              objectCount: typeof payload?.count === 'number' ? payload.count : 0,
-            },
-          ];
-        } catch {
-          return [];
-        }
-      });
+    const entries = eventRepo.listEventsOfKind(imageId, 'OBJECTS_SAVED', 20).flatMap((e) => {
+      try {
+        const payload = JSON.parse(e.payload) as { count?: number };
+        return [
+          {
+            id: e.id,
+            kind: e.kind,
+            createdAt: e.createdAt,
+            objectCount: typeof payload?.count === 'number' ? payload.count : 0,
+          },
+        ];
+      } catch {
+        return [];
+      }
+    });
     return { ok: true, entries };
   } catch (err) {
     return { ok: false, error: (err as Error).message };
@@ -57,8 +53,8 @@ export async function restoreRevisionAction(
   try {
     await requireUser();
     ensureDatabaseReady();
-    const event = eventRepo.listEventsForImage(imageId).find((e) => e.id === eventId);
-    if (!event) return { ok: false, error: 'Revision not found.' };
+    const event = eventRepo.getEvent(eventId);
+    if (event?.imageId !== imageId) return { ok: false, error: 'Revision not found.' };
     if (event.kind !== 'OBJECTS_SAVED')
       return { ok: false, error: 'Revision has no object snapshot.' };
     const payload = JSON.parse(event.payload) as { objects?: string };

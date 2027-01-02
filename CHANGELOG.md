@@ -26,6 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An image saved in a second window while it is being exported is no longer marked
+  finished with out-of-date files.
+- Closing the "Recover unsaved work?" window restores the work instead of letting
+  the next edit replace it.
+- Statistics no longer reports errors for correct exports of rotated photos, or
+  missing files for images submitted in Objects mode.
+- Importing Pascal VOC no longer moves the left and top edges by one pixel.
 - Objects: choosing a label and then its tool no longer switches the tool off.
 - Changing a component's visibility also applies to the boxes already drawn for
   it, so parts marked not visible stay out of the export.

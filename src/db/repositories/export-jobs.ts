@@ -1,4 +1,6 @@
+import path from 'node:path';
 import { and, desc, eq, sql } from 'drizzle-orm';
+import { annotatedRoot } from '@/core/filesystem/paths';
 import { db } from '@/db/client';
 import { exportJobs, type ExportJobRow } from '@/db/schema';
 import type { ExportFormat } from '@/types/domain';
@@ -71,4 +73,11 @@ export function latestSucceededExportForImage(
     outputs = [];
   }
   return { id: row.id, outputs };
+}
+
+/** Whether an image was last exported in Objects mode, which has its own folder. */
+export function exportedAsObjects(imageId: string): boolean {
+  const objectsDir = path.join(annotatedRoot(''), 'objects', path.sep);
+  const outputs = latestSucceededExportForImage(imageId)?.outputs ?? [];
+  return outputs.some((p) => path.normalize(p).startsWith(objectsDir));
 }
